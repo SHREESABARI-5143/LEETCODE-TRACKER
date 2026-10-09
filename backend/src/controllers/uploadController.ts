@@ -77,7 +77,8 @@ async function uploadStudents(req, res, next) {
 }
 
 async function commitUpload(req, res, next) {
-  const { fileName, defaultYear, targetDeptId, mapped, unmatched, errors } = req.body;
+  const { fileName, defaultYear, mapped, unmatched, errors } = req.body;
+  const targetDeptId = req.body.targetDeptId || req.user?.department_id || 1;
   // mapped contains students with resolved proctor_id
   // unmatched contains students with manually resolved proctor_id from UI
 

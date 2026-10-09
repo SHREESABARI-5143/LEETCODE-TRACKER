@@ -103,21 +103,18 @@ async function flushStudentStatusBuffer(statusRows) {
     }
   }
 
-  const queries = [];
   if (successIds.length > 0) {
-    queries.push(pool.query(
+    await pool.query(
       "UPDATE students SET sync_status = 'Success', last_synced_at = NOW() WHERE id IN (?)",
       [successIds]
-    ));
+    );
   }
   if (failedIds.length > 0) {
-    queries.push(pool.query(
+    await pool.query(
       "UPDATE students SET sync_status = 'Failed', last_synced_at = NOW() WHERE id IN (?)",
       [failedIds]
-    ));
+    );
   }
-
-  await Promise.all(queries);
 }
 
 /**
@@ -181,7 +178,7 @@ async function executeBatchSync(students, departmentId = null, onProgress = null
   for (let i = 0; i < studentIds.length; i += 500) {
     const chunkIds = studentIds.slice(i, i + 500);
     const [existingRows] = await pool.query(
-      `SELECT student_id, total_solved, daily_start_total, baseline_cycle 
+      `SELECT student_id, easy_solved, medium_solved, hard_solved, total_solved, daily_start_total, baseline_cycle, daily_solved, weekly_solved, monthly_solved, ranking, contest_rating, contest_global_rank 
        FROM leetcode_stats WHERE student_id IN (?)`,
       [chunkIds]
     );
@@ -204,11 +201,9 @@ async function executeBatchSync(students, departmentId = null, onProgress = null
     statusBuffer = [];
     snapshotBuffer = [];
 
-    await Promise.all([
-      flushStatsBuffer(statsToFlush),
-      flushStudentStatusBuffer(statusToFlush),
-      flushSnapshotBuffer(snapToFlush)
-    ]);
+    await flushStatsBuffer(statsToFlush);
+    await flushStudentStatusBuffer(statusToFlush);
+    await flushSnapshotBuffer(snapToFlush);
   }
 
   // 3. Concurrency worker queue
@@ -265,20 +260,21 @@ async function executeBatchSync(students, departmentId = null, onProgress = null
             rateLimitHit = true;
           }
 
+          const existing = existingMap.get(student.id) || null;
           statsBuffer.push({
             studentId: student.id,
-            easySolved: 0,
-            mediumSolved: 0,
-            hardSolved: 0,
-            totalSolved: 0,
-            dailyStartTotal: 0,
-            baselineCycle: null,
-            dailySolved: 0,
-            weeklySolved: 0,
-            monthlySolved: 0,
-            ranking: null,
-            contestRating: null,
-            contestGlobalRank: null,
+            easySolved: existing ? Number(existing.easy_solved || 0) : 0,
+            mediumSolved: existing ? Number(existing.medium_solved || 0) : 0,
+            hardSolved: existing ? Number(existing.hard_solved || 0) : 0,
+            totalSolved: existing ? Number(existing.total_solved || 0) : 0,
+            dailyStartTotal: existing ? Number(existing.daily_start_total || 0) : 0,
+            baselineCycle: existing ? existing.baseline_cycle : null,
+            dailySolved: existing ? Number(existing.daily_solved || 0) : 0,
+            weeklySolved: existing ? Number(existing.weekly_solved || 0) : 0,
+            monthlySolved: existing ? Number(existing.monthly_solved || 0) : 0,
+            ranking: existing ? existing.ranking : null,
+            contestRating: existing ? existing.contest_rating : null,
+            contestGlobalRank: existing ? existing.contest_global_rank : null,
             lastFetchStatus: statsResult.status || 'ParseError',
             lastFetchError: statsResult.error || 'Failed to fetch LeetCode stats',
             checksumValid: true
@@ -477,14 +473,25 @@ async function evaluateQuestionListFast(students, resolvedItems, onProgress = nu
       const idx = nextIdx++;
       const student = students[idx];
       try {
-        const results = await leetcodeService.checkStudentSolvedProblems(student.leetcode_username, resolvedItems);
-        for (const resItem of results) {
+        const statsRes = await leetcodeService.fetchUserLeetcodeStats(student.leetcode_username);
+        const history = statsRes.status === 'OK' && statsRes.data ? statsRes.data.contest_history : [];
+        const recentAc = statsRes.status === 'OK' && statsRes.data ? statsRes.data.recent_ac_submissions : [];
+
+        const evalRes = leetcodeService.evaluateStudentContestProblems({
+          studentId: student.id,
+          username: student.leetcode_username,
+          contestItems: resolvedItems,
+          contestHistory: history,
+          recentAcSubmissions: recentAc
+        });
+
+        for (const resItem of evalRes.itemResults) {
           statusBuffer.push({
             studentId: student.id,
-            questionListItemId: resItem.question_list_item_id,
+            questionListItemId: resItem.questionListItemId,
             solved: resItem.solved,
-            solvedAt: resItem.solved_at,
-            verifiedVia: resItem.verified_via
+            solvedAt: resItem.solvedAt,
+            verifiedVia: resItem.verifiedVia
           });
         }
       } catch (err) {

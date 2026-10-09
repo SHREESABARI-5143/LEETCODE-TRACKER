@@ -7,7 +7,7 @@ const httpsAgent = new https.Agent({
   keepAlive: true,
   maxSockets: 120,
   maxFreeSockets: 60,
-  timeout: 4000,
+  timeout: 10000,
   keepAliveMsecs: 30000
 });
 
@@ -21,7 +21,7 @@ const HEADERS = {
 const leetcodeAxios = axios.create({
   httpsAgent,
   headers: HEADERS,
-  timeout: 3500
+  timeout: 10000
 });
 
 // In-memory cache for recent fetches
@@ -118,12 +118,31 @@ async function postGraphQL(query, variables, retries = 2) {
   }
 }
 
+function extractLeetcodeUsername(raw) {
+  if (!raw || typeof raw !== 'string') return '';
+  let clean = raw.trim();
+  if (!clean || clean.toUpperCase() === 'NIL' || clean.startsWith('NIL_')) return '';
+  try {
+    if (clean.includes('leetcode.com')) {
+      const parts = clean.split('leetcode.com/')[1].split('/');
+      if (parts[0] === 'u' && parts[1]) {
+        clean = parts[1];
+      } else if (parts[0] && parts[0] !== 'u') {
+        clean = parts[0];
+      }
+    }
+  } catch (e) {}
+  clean = clean.replace(/^@/, '').replace(/\/+$/, '').trim();
+  const match = clean.match(/^[a-zA-Z0-9_-]+/);
+  return match ? match[0] : clean;
+}
+
 /**
  * Fetch student LeetCode statistics from public GraphQL endpoint.
  */
 async function fetchUserLeetcodeStats(username) {
-  const cleanUsername = username ? username.trim() : '';
-  if (!cleanUsername || cleanUsername.startsWith('NIL_')) {
+  const cleanUsername = extractLeetcodeUsername(username);
+  if (!cleanUsername) {
     return {
       status: 'ProfileNotFound',
       error: 'Empty or invalid username provided',
@@ -300,7 +319,7 @@ async function fetchUserLeetcodeStats(username) {
           const sec = Number(ts);
           const ms = sec * 1000;
           const numCount = Number(count) || 0;
-          if (sec === startSeconds) calToday += numCount;
+          if (sec >= startSeconds && sec < endSeconds) calToday += numCount;
           if (sec >= weekStartSeconds && sec < endSeconds) calWeek += numCount;
           if (sec >= monthStartSeconds && sec < endSeconds) calMonth += numCount;
           return {
@@ -360,6 +379,7 @@ async function fetchUserLeetcodeStats(username) {
         badges: matchedUser.badges || [],
         contest_history: attendedContests.reverse(), // reverse for newest first table display
         activity_days: activityDays,
+        recent_ac_submissions: recentAcList,
         checksum_valid: checksumValid
       }
     };
@@ -367,7 +387,7 @@ async function fetchUserLeetcodeStats(username) {
     LEETCODE_CACHE.set(cleanUsername.toLowerCase(), { result, timestamp: Date.now() });
     return result;
 
-  } catch (error) {
+  } catch (error: any) {
     const statusNum = error.response?.status;
     if (statusNum === 429) {
       return {
@@ -393,13 +413,14 @@ async function fetchUserLeetcodeStats(username) {
 
 /**
  * Fast verification for checking if a student has solved specific problem slugs.
+ * Accepts optional existingAcList to prevent duplicate GraphQL calls.
  */
-async function checkStudentSolvedProblems(username, resolvedItems) {
+async function checkStudentSolvedProblems(username: any, resolvedItems: any, existingAcList: any = null) {
   if (!resolvedItems || resolvedItems.length === 0) return [];
 
-  const cleanUsername = username ? username.trim() : '';
-  if (!cleanUsername || cleanUsername.startsWith('NIL_')) {
-    return resolvedItems.map(item => ({
+  const cleanUsername = extractLeetcodeUsername(username);
+  if (!cleanUsername) {
+    return resolvedItems.map((item: any) => ({
       question_list_item_id: item.id,
       solved: false,
       solved_at: null,
@@ -407,37 +428,43 @@ async function checkStudentSolvedProblems(username, resolvedItems) {
     }));
   }
 
-  const targetSlugs = new Set(resolvedItems.map(item => item.resolved_slug).filter(Boolean));
+  const targetSlugs = new Set(resolvedItems.map((item: any) => item.resolved_slug).filter(Boolean));
   const solvedSlugMap = new Map();
 
-  const recentAcQuery = `
-    query recentAcSubmissions($username: String!, $limit: Int!) {
-      recentAcSubmissionList(username: $username, limit: $limit) {
-        titleSlug
-        timestamp
+  let recentSubmissions: any[] = Array.isArray(existingAcList) ? existingAcList : [];
+
+  if (!existingAcList) {
+    const recentAcQuery = `
+      query recentAcSubmissions($username: String!, $limit: Int!) {
+        recentAcSubmissionList(username: $username, limit: $limit) {
+          titleSlug
+          timestamp
+        }
       }
+    `;
+
+    try {
+      const resp = await leetcodeAxios.post(
+        LEETCODE_GQL_URL,
+        { query: recentAcQuery, variables: { username: cleanUsername, limit: 50 } }
+      );
+      recentSubmissions = resp.data?.data?.recentAcSubmissionList || [];
+    } catch (err) {
+      recentSubmissions = [];
     }
-  `;
+  }
 
-  try {
-    const resp = await leetcodeAxios.post(
-      LEETCODE_GQL_URL,
-      { query: recentAcQuery, variables: { username: cleanUsername, limit: 300 } }
-    );
-    const recentSubmissions = resp.data?.data?.recentAcSubmissionList || [];
-
-    for (const sub of recentSubmissions) {
-      if (sub.titleSlug && targetSlugs.has(sub.titleSlug)) {
-        solvedSlugMap.set(sub.titleSlug, {
-          solved: true,
-          solved_at: sub.timestamp ? new Date(Number(sub.timestamp) * 1000) : new Date(),
-          verified_via: 'recent_ac_submissions'
-        });
-      }
+  for (const sub of recentSubmissions) {
+    if (sub && sub.titleSlug && targetSlugs.has(sub.titleSlug)) {
+      solvedSlugMap.set(sub.titleSlug, {
+        solved: true,
+        solved_at: sub.timestamp ? new Date(Number(sub.timestamp) * 1000) : new Date(),
+        verified_via: 'recent_ac_submissions'
+      });
     }
-  } catch (err) {}
+  }
 
-  return resolvedItems.map(item => {
+  return resolvedItems.map((item: any) => {
     const verified = solvedSlugMap.get(item.resolved_slug);
     return {
       question_list_item_id: item.id,
@@ -448,9 +475,101 @@ async function checkStudentSolvedProblems(username, resolvedItems) {
   });
 }
 
+/**
+ * 2-way Contest Verification pipeline:
+ * Checks BOTH official LeetCode contest participation history AND recent AC submissions.
+ */
+function evaluateStudentContestProblems({
+  studentId,
+  username,
+  contestNumber,
+  contestType,
+  contestName,
+  contestItems,
+  contestHistory = [],
+  recentAcSubmissions = []
+}: any) {
+  const itemResults = [];
+  
+  let matchedContestEntry: any = null;
+  const num = contestNumber ? parseInt(contestNumber, 10) : null;
+  const typeNorm = (contestType || '').toString().toUpperCase().trim();
+  const searchTitle = contestName ? contestName.toLowerCase().trim() : '';
+
+  if (contestHistory && Array.isArray(contestHistory)) {
+    matchedContestEntry = contestHistory.find((c: any) => {
+      if (!c.contestName) return false;
+      const cNameLower = c.contestName.toLowerCase().trim();
+      if (searchTitle && cNameLower === searchTitle) return true;
+      if (num) {
+        const numMatch = cNameLower.match(/\d+/);
+        const entryNum = numMatch ? parseInt(numMatch[0], 10) : null;
+        const entryIsBiweekly = cNameLower.includes('biweekly');
+        const isBiweeklyTarget = typeNorm.includes('BIWEEKLY') || searchTitle.includes('biweekly');
+        if (entryNum === num && entryIsBiweekly === isBiweeklyTarget) return true;
+      }
+      return false;
+    });
+  }
+
+  const contestProblemsSolvedCount = matchedContestEntry ? Number(matchedContestEntry.problemsSolved || 0) : 0;
+  const contestAttended = matchedContestEntry ? Boolean(matchedContestEntry.attended || contestProblemsSolvedCount > 0) : false;
+
+  const targetSlugs = new Set(contestItems.map((item: any) => item.resolved_slug).filter(Boolean));
+  const recentAcMap = new Map();
+  if (recentAcSubmissions && Array.isArray(recentAcSubmissions)) {
+    for (const sub of recentAcSubmissions) {
+      if (sub && sub.titleSlug && targetSlugs.has(sub.titleSlug)) {
+        recentAcMap.set(sub.titleSlug, {
+          solved: true,
+          solved_at: sub.timestamp ? new Date(Number(sub.timestamp) * 1000) : new Date(),
+          verified_via: 'recent_ac_submissions'
+        });
+      }
+    }
+  }
+
+  for (let idx = 0; idx < contestItems.length; idx++) {
+    const item = contestItems[idx];
+    const orderNum = idx + 1;
+
+    let solved = false;
+    let solvedAt = null;
+    let verifiedVia = 'graphql_progress_check';
+
+    if (contestAttended && orderNum <= contestProblemsSolvedCount) {
+      solved = true;
+      solvedAt = matchedContestEntry.contestDate ? new Date(matchedContestEntry.contestDate) : new Date();
+      verifiedVia = 'contest_participation';
+    }
+
+    if (!solved && item.resolved_slug && recentAcMap.has(item.resolved_slug)) {
+      const acInfo = recentAcMap.get(item.resolved_slug);
+      solved = acInfo.solved;
+      solvedAt = acInfo.solved_at;
+      verifiedVia = acInfo.verified_via;
+    }
+
+    itemResults.push({
+      studentId,
+      questionListItemId: item.id,
+      solved,
+      solvedAt,
+      verifiedVia
+    });
+  }
+
+  return {
+    contestAttended,
+    contestProblemsSolvedCount,
+    itemResults
+  };
+}
+
 module.exports = {
   fetchUserLeetcodeStats,
   checkStudentSolvedProblems,
+  evaluateStudentContestProblems,
   getIst530AmWindow,
   getCurrent530AmCycleKey
 };

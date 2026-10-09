@@ -238,7 +238,7 @@ async function getDailyTopPerformers(scope, period = 'today') {
     const { whereSql, params } = scope.buildStudentWhere('s', ['s.year_of_study = ?'], [y]);
 
     const [performers] = await pool.query(
-      `SELECT s.id, s.name, s.roll_number, s.leetcode_username, ls.total_solved, ls.ranking,
+      `SELECT s.id, s.name, s.roll_number, s.leetcode_username, ls.total_solved, ls.ranking, ls.contest_global_rank,
               ls.daily_solved, ls.weekly_solved, ls.monthly_solved,
               ls.easy_solved, ls.medium_solved, ls.hard_solved
        FROM students s
@@ -263,7 +263,8 @@ async function getDailyTopPerformers(scope, period = 'today') {
         weeklySolved: p.weekly_solved,
         monthlySolved: p.monthly_solved,
         solvedInPeriod: period === '7d' ? p.weekly_solved : period === '30d' ? p.monthly_solved : p.daily_solved,
-        ranking: p.ranking,
+        ranking: p.contest_global_rank || p.ranking,
+        contestGlobalRank: p.contest_global_rank,
         easy: p.easy_solved,
         medium: p.medium_solved,
         hard: p.hard_solved

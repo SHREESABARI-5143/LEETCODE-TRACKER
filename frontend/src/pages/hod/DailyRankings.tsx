@@ -193,7 +193,7 @@ export default function DailyRankings() {
                   <td style={{ color: '#4F8A63' }}>{p.easySolved}</td>
                   <td style={{ color: '#E59A32' }}>{p.mediumSolved}</td>
                   <td style={{ color: '#D85C5C' }}>{p.hardSolved}</td>
-                  <td style={{ color: '#6B7280', fontSize: '12px' }}>{p.ranking ? `#${p.ranking.toLocaleString()}` : 'N/A'}</td>
+                  <td style={{ color: '#6B7280', fontSize: '12px' }}>{(p.contestGlobalRank || p.ranking) ? `#${(p.contestGlobalRank || p.ranking).toLocaleString()}` : 'N/A'}</td>
                 </tr>
               ))
             )}

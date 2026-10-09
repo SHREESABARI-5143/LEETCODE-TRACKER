@@ -152,7 +152,7 @@ export default function StudentDashboard() {
             <div className="flex justify-between py-2 border-b border-[#F3F4F6]">
               <span className="text-sm text-[#6B7280]">Global Rank</span>
               <span className="text-sm font-semibold text-[#1F2933]">
-                {stats.ranking ? `#${stats.ranking.toLocaleString()}` : 'N/A'}
+                {(stats.contestGlobalRank || stats.ranking) ? `#${(stats.contestGlobalRank || stats.ranking).toLocaleString()}` : 'N/A'}
               </span>
             </div>
             <div className="flex justify-between py-2 border-b border-[#F3F4F6]">

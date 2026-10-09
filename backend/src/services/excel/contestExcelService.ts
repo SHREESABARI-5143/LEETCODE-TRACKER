@@ -212,7 +212,7 @@ export class ContestExcelService {
           qNum: ep.orderNum,
           probTitle: ep.title,
           difficulty: ep.difficulty,
-          solvedStatus: ep.solved ? 'Solved ✓' : 'Not Solved ✗',
+          solvedStatus: ep.solved ? 1 : 0,
         });
 
         row.alignment = { vertical: 'middle' };

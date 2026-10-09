@@ -140,7 +140,7 @@ async function getStudentProfile(req, res, next) {
         dailySolved: Number(s.daily_solved) || 0,
         weeklySolved: Number(s.weekly_solved) || 0,
         monthlySolved: Number(s.monthly_solved) || 0,
-        ranking: s.ranking ? Math.round(Number(s.ranking)) : null,
+        ranking: (s.contest_global_rank || s.ranking) ? Math.round(Number(s.contest_global_rank || s.ranking)) : null,
         contestRating: Math.round(Number(richStats?.contest_rating !== undefined ? richStats.contest_rating : (s.contest_rating || 0))),
         highestContestRating: Math.round(Number(richStats?.highest_contest_rating || richStats?.contest_rating || s.contest_rating || 0)),
         contestGlobalRank: s.contest_global_rank ? Math.round(Number(s.contest_global_rank)) : null,

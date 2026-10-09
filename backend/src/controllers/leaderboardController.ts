@@ -76,7 +76,7 @@ async function getLeaderboard(req, res, next) {
         easySolved: r.easy_solved || 0,
         mediumSolved: r.medium_solved || 0,
         hardSolved: r.hard_solved || 0,
-        ranking: r.ranking,
+        ranking: r.contest_global_rank || r.ranking,
         contestRating: r.contest_rating,
         contestGlobalRank: r.contest_global_rank,
         syncStatus: r.sync_status

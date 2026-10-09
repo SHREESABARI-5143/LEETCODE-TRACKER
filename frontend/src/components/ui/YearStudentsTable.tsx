@@ -93,7 +93,7 @@ export default function YearStudentsTable({ year, showAllYears = false }: Props)
         easySolved: s.easySolved || 0,
         mediumSolved: s.mediumSolved || 0,
         hardSolved: s.hardSolved || 0,
-        globalRank: s.ranking ? Math.round(Number(s.ranking)) : null,
+        globalRank: (s.contestGlobalRank || s.ranking) ? Math.round(Number(s.contestGlobalRank || s.ranking)) : null,
         contestRating: Math.round(Number(s.contestRating) || 0),
         dailySolved: s.dailySolved != null ? Number(s.dailySolved) : null,
         weeklySolved: s.weeklySolved || 0,

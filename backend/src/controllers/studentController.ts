@@ -93,7 +93,7 @@ async function getStudents(req, res, next) {
         dailySolved: s.daily_solved != null ? Number(s.daily_solved) : null,
         weeklySolved: Number(s.weekly_solved) || 0,
         monthlySolved: Number(s.monthly_solved) || 0,
-        ranking: s.ranking ? Math.round(Number(s.ranking)) : null,
+        ranking: (s.contest_global_rank || s.ranking) ? Math.round(Number(s.contest_global_rank || s.ranking)) : null,
         contestRating: Math.round(Number(s.contest_rating) || 0),
         contestGlobalRank: s.contest_global_rank ? Math.round(Number(s.contest_global_rank)) : null,
         lastFetchStatus: s.last_fetch_status,
@@ -167,9 +167,9 @@ async function getStudentById(req, res, next) {
       dailySolved: s.daily_solved != null ? Number(s.daily_solved) : null,
       weeklySolved: Number(s.weekly_solved) || 0,
       monthlySolved: Number(s.monthly_solved) || 0,
-      ranking: s.ranking,
+      ranking: (s.contest_global_rank || s.ranking) ? Math.round(Number(s.contest_global_rank || s.ranking)) : null,
       contestRating: s.contest_rating,
-      contestGlobalRank: s.contest_global_rank,
+      contestGlobalRank: s.contest_global_rank ? Math.round(Number(s.contest_global_rank)) : null,
       lastFetchStatus: s.last_fetch_status,
       lastFetchError: s.last_fetch_error
     });

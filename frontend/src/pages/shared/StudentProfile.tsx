@@ -586,7 +586,7 @@ export default function StudentProfile() {
             <div className="flex justify-between items-center py-2.5">
               <span className="text-[#6B7280]">LeetCode Global Rank</span>
               <span className="font-semibold text-[#1F2933]">
-                {p.ranking ? `#${p.ranking.toLocaleString()}` : 'Unranked'}
+                {(p.contestGlobalRanking || p.ranking) ? `#${(p.contestGlobalRanking || p.ranking)!.toLocaleString()}` : 'Unranked'}
               </span>
             </div>
             <div className="flex justify-between items-center py-2.5">

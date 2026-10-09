@@ -17,20 +17,71 @@ function slugify(text) {
 
 /**
  * 1. GET /api/v1/analytics/contests/upcoming
- * Calculates the next upcoming LeetCode contest
+ * Fetches the next upcoming LeetCode contest from LeetCode's topTwoContests API.
+ * Falls back to date-based calculation if the API is unreachable.
  */
 async function getUpcomingContest(req, res, next) {
   try {
-    const now = new Date();
+    // Try fetching from LeetCode's live API first
+    try {
+      const axios = require('axios');
+      const apiRes = await axios.post(
+        'https://leetcode.com/graphql',
+        {
+          query: `{
+            topTwoContests {
+              title
+              titleSlug
+              startTime
+              duration
+            }
+          }`
+        },
+        {
+          headers: {
+            'Content-Type': 'application/json',
+            'User-Agent': 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36',
+            'Referer': 'https://leetcode.com/'
+          },
+          timeout: 8000
+        }
+      );
 
-    // Next Sunday 8:00 AM IST (02:30 UTC) for Weekly Contest
+      const contests = apiRes.data?.data?.topTwoContests || [];
+      const now = Math.floor(Date.now() / 1000);
+
+      // Pick the first contest that hasn't ended yet
+      let selected = contests.find(c => c.startTime + c.duration > now);
+      if (!selected && contests.length > 0) selected = contests[0];
+
+      if (selected) {
+        const numberMatch = selected.title.match(/\d+/);
+        const contestNumber = numberMatch ? parseInt(numberMatch[0], 10) : null;
+        const isBiweekly = selected.titleSlug.includes('biweekly');
+
+        return res.json({
+          success: true,
+          data: {
+            contestName: selected.title,
+            contestNumber,
+            contestType: isBiweekly ? 'biweekly' : 'weekly',
+            startTime: new Date(selected.startTime * 1000).toISOString()
+          }
+        });
+      }
+    } catch (apiErr) {
+      // API failed, fall back to calculation
+      console.warn('[getUpcomingContest] LeetCode API failed, using fallback:', apiErr.message);
+    }
+
+    // Fallback: calculate next Sunday 8:00 AM IST for Weekly Contest
+    const now = new Date();
     const nextSunday = new Date(now);
     const day = nextSunday.getDay();
     const diff = (7 - day) % 7;
     nextSunday.setDate(nextSunday.getDate() + (diff === 0 && (now.getUTCHours() > 4 || (now.getUTCHours() === 4 && now.getUTCMinutes() > 0)) ? 7 : diff));
     nextSunday.setUTCHours(2, 30, 0, 0); // 08:00 AM IST
 
-    // Find the latest weekly contest number in DB or fallback
     const [latestRows] = await pool.query(
       `SELECT contest_number FROM question_lists WHERE contest_type = 'weekly' AND contest_number IS NOT NULL ORDER BY contest_number DESC LIMIT 1`
     );
@@ -201,20 +252,15 @@ async function createContest(req, res, next) {
           [contestId]
         );
         const [students] = await pool.query(
-          `SELECT s.id, s.leetcode_username FROM students s WHERE s.leetcode_username NOT LIKE 'NIL_%' AND s.sync_status = 'Success'`
+          `SELECT s.id, s.leetcode_username FROM students s 
+           WHERE s.leetcode_username IS NOT NULL 
+             AND TRIM(s.leetcode_username) != '' 
+             AND s.leetcode_username NOT LIKE 'NIL%' 
+             AND UPPER(TRIM(s.leetcode_username)) != 'NIL'`
         );
-        for (const st of students) {
-          const evalResults = await leetcodeService.checkStudentSolvedProblems(st.leetcode_username, items);
-          for (const er of evalResults) {
-            if (!er.question_list_item_id) continue;
-            await pool.query(
-              `INSERT INTO student_question_status 
-                (student_id, question_list_item_id, solved, solved_at, checked_at, verified_via)
-               VALUES (?, ?, ?, ?, NOW(), ?)
-               ON DUPLICATE KEY UPDATE solved = VALUES(solved), solved_at = VALUES(solved_at), checked_at = NOW()`,
-              [st.id, er.question_list_item_id, er.solved, er.solved_at, er.verified_via]
-            );
-          }
+        if (students.length > 0 && items.length > 0) {
+          const syncEngine = require('../services/syncEngine');
+          await syncEngine.evaluateQuestionListFast(students, items);
         }
       } catch (bgErr) {
         console.warn('[Contest Background Eval Notice]:', bgErr.message);
@@ -324,21 +370,41 @@ async function getContests(req, res, next) {
 
 /**
  * 6. GET /api/v1/analytics/contests/current
+ * Returns the latest contest that has questions added. If no contest has questions,
+ * falls back to the highest-numbered contest.
  */
 async function getCurrentContest(req, res, next) {
   try {
-    const [contests] = await pool.query(
+    // Prefer the latest contest that actually has questions (a real managed contest)
+    const [withQuestions] = await pool.query(
       `SELECT ql.id, ql.name, ql.contest_number, ql.contest_type, ql.created_at
        FROM question_lists ql
-       ORDER BY ql.created_at DESC LIMIT 1`
+       INNER JOIN question_list_items qi ON ql.id = qi.question_list_id
+       GROUP BY ql.id
+       ORDER BY ql.contest_number DESC LIMIT 1`
     );
 
-    if (contests.length === 0) {
+    let contest;
+    if (withQuestions.length > 0) {
+      contest = withQuestions[0];
+    } else {
+      // Fallback: pick the highest-numbered contest
+      const [all] = await pool.query(
+        `SELECT ql.id, ql.name, ql.contest_number, ql.contest_type, ql.created_at
+         FROM question_lists ql
+         WHERE ql.contest_number IS NOT NULL
+         ORDER BY ql.contest_number DESC LIMIT 1`
+      );
+      if (all.length > 0) {
+        contest = all[0];
+      }
+    }
+
+    if (!contest) {
       return res.json({ success: true, data: null });
     }
 
-    const c = contests[0];
-    const contestSlug = slugify(c.name);
+    const contestSlug = slugify(contest.name);
 
     // Fetch details for this contest
     req.params.contestSlug = contestSlug;
@@ -386,11 +452,12 @@ async function getContestDetail(req, res, next) {
 
     const [students] = await pool.query(
       `SELECT s.id, s.roll_number, s.name, s.leetcode_username, s.year_of_study, s.sync_status,
-              u.name AS proctor_name,
+              COALESCE(p.full_name, u.name) AS proctor_name,
               ls.total_solved, ls.easy_solved, ls.medium_solved, ls.hard_solved, ls.ranking, ls.contest_rating,
               ls.daily_solved, ls.weekly_solved, ls.monthly_solved
        FROM students s
-       LEFT JOIN users u ON s.proctor_id = u.id
+       LEFT JOIN proctors p ON s.proctor_id = p.id
+       LEFT JOIN users u ON p.user_id = u.id
        LEFT JOIN leetcode_stats ls ON s.id = ls.student_id
        ${whereSql}
        ORDER BY ls.total_solved DESC, s.name ASC`,
@@ -481,7 +548,7 @@ async function getContestDetail(req, res, next) {
         leetcodeUsername: st.leetcode_username,
         year: st.year_of_study,
         section,
-        proctorName: st.proctor_name || 'Dr. Anitha Kumar',
+        proctorName: st.year_of_study === 4 ? null : (st.proctor_name || 'Unassigned'),
         status: isAttended ? 'Attended' : 'Not Attended',
         rank: st.ranking || null,
         solvedCount,
@@ -573,93 +640,210 @@ async function syncContestYear(req, res, next) {
       [contest.id]
     );
 
-    // 2. Fetch students for target year
-    const additionalConditions = ["s.leetcode_username NOT LIKE 'NIL_%'"];
+    // 2. Fetch ALL valid student accounts for target year
+    const validAccountConditions = [
+      "s.leetcode_username IS NOT NULL",
+      "TRIM(s.leetcode_username) != ''",
+      "s.leetcode_username NOT LIKE 'NIL%'",
+      "UPPER(TRIM(s.leetcode_username)) != 'NIL'"
+    ];
     const additionalParams = [];
     if (yearNum) {
-      additionalConditions.push("s.year_of_study = ?");
+      validAccountConditions.push("s.year_of_study = ?");
       additionalParams.push(yearNum);
     }
+
     const { whereSql, params } = req.scope?.buildStudentWhere
-      ? req.scope.buildStudentWhere('s', additionalConditions, additionalParams)
-      : { whereSql: yearNum ? 'WHERE s.year_of_study = ?' : '', params: yearNum ? [yearNum] : [] };
+      ? req.scope.buildStudentWhere('s', validAccountConditions, additionalParams)
+      : { whereSql: `WHERE ${validAccountConditions.join(' AND ')}`, params: additionalParams };
 
     const [students] = await pool.query(
       `SELECT s.id, s.leetcode_username FROM students s ${whereSql}`,
       params
     );
 
-    let syncedCount = 0;
-    const CONCURRENCY = 15;
+    if (students.length === 0) {
+      return res.json({
+        success: true,
+        message: `No active LeetCode student accounts found for ${isAllYears ? 'All Years' : `Year ${yearNum}`}`,
+        syncedCount: 0,
+        totalStudents: 0
+      });
+    }
 
-    for (let i = 0; i < students.length; i += CONCURRENCY) {
-      const batch = students.slice(i, i + CONCURRENCY);
-      const batchIds = batch.map(b => b.id);
+    // Pre-fetch existing leetcode_stats baselines in bulk
+    const studentIds = students.map(st => st.id);
+    const existingMap = new Map();
+    for (let i = 0; i < studentIds.length; i += 500) {
+      const chunkIds = studentIds.slice(i, i + 500);
       const [existingRows] = await pool.query(
         `SELECT student_id, total_solved, daily_start_total, baseline_cycle FROM leetcode_stats WHERE student_id IN (?)`,
-        [batchIds.length > 0 ? batchIds : [0]]
+        [chunkIds]
       );
-      const existingMap = new Map();
       existingRows.forEach(r => existingMap.set(r.student_id, r));
+    }
 
-      await Promise.allSettled(batch.map(async (st) => {
-        const statsResult = await leetcodeService.fetchUserLeetcodeStats(st.leetcode_username);
-        if (statsResult.status === 'OK' && statsResult.data) {
-          const d = statsResult.data;
-          const existing = existingMap.get(st.id) || null;
-          const { dailyStartTotal, baselineCycle, dailySolved } = baselineService.resolveDailyBaseline(d.total_solved, existing, d.daily_solved);
+    let syncedCount = 0;
+    let statsBuffer = [];
+    let statusBuffer = [];
+    let questionStatusBuffer = [];
+    const FLUSH_CHUNK = 50;
 
-          await pool.query(
-            `INSERT INTO leetcode_stats 
-              (student_id, easy_solved, medium_solved, hard_solved, total_solved,
-               daily_start_total, baseline_cycle, baseline_updated_at,
-               daily_solved, weekly_solved, monthly_solved,
-               ranking, contest_rating, contest_global_rank,
-               last_fetch_status, last_fetch_error, checksum_valid, updated_at)
-             VALUES (?, ?, ?, ?, ?, ?, ?, NOW(), ?, ?, ?, ?, ?, ?, 'OK', NULL, ?, NOW())
-             ON DUPLICATE KEY UPDATE
-              easy_solved = VALUES(easy_solved),
-              medium_solved = VALUES(medium_solved),
-              hard_solved = VALUES(hard_solved),
-              total_solved = VALUES(total_solved),
-              daily_start_total = IF(baseline_cycle != VALUES(baseline_cycle) OR baseline_cycle IS NULL,
-                                      VALUES(daily_start_total),
-                                      daily_start_total),
-              baseline_cycle = VALUES(baseline_cycle),
-              daily_solved = VALUES(daily_solved),
-              weekly_solved = VALUES(weekly_solved),
-              monthly_solved = VALUES(monthly_solved),
-              ranking = VALUES(ranking),
-              contest_rating = VALUES(contest_rating),
-              contest_global_rank = VALUES(contest_global_rank),
-              last_fetch_status = 'OK',
-              checksum_valid = VALUES(checksum_valid),
-              updated_at = NOW()`,
-            [st.id, d.easy_solved, d.medium_solved, d.hard_solved, d.total_solved,
-             dailyStartTotal, baselineCycle,
-             dailySolved, d.weekly_solved || 0, d.monthly_solved || 0,
-             d.ranking, d.contest_rating, d.contest_global_rank, d.checksum_valid]
+    async function flushBuffers() {
+      if (statsBuffer.length === 0 && statusBuffer.length === 0 && questionStatusBuffer.length === 0) return;
+
+      const statsToFlush = statsBuffer;
+      const statusToFlush = statusBuffer;
+      const qStatusToFlush = questionStatusBuffer;
+      statsBuffer = [];
+      statusBuffer = [];
+      questionStatusBuffer = [];
+
+      if (statsToFlush.length > 0) {
+        const placeholders = [];
+        const values = [];
+        for (const row of statsToFlush) {
+          placeholders.push('(?, ?, ?, ?, ?, ?, ?, NOW(), ?, ?, ?, ?, ?, ?, ?, ?, ?, NOW())');
+          values.push(
+            row.studentId, row.easySolved, row.mediumSolved, row.hardSolved, row.totalSolved,
+            row.dailyStartTotal, row.baselineCycle, row.dailySolved, row.weeklySolved, row.monthlySolved,
+            row.ranking, row.contestRating, row.contestGlobalRank, row.lastFetchStatus, row.lastFetchError, row.checksumValid
           );
-          await pool.query("UPDATE students SET sync_status = 'Success', last_synced_at = NOW() WHERE id = ?", [st.id]);
-          syncedCount++;
+        }
+        const sql = `
+          INSERT INTO leetcode_stats 
+            (student_id, easy_solved, medium_solved, hard_solved, total_solved,
+             daily_start_total, baseline_cycle, baseline_updated_at,
+             daily_solved, weekly_solved, monthly_solved,
+             ranking, contest_rating, contest_global_rank,
+             last_fetch_status, last_fetch_error, checksum_valid, updated_at)
+          VALUES ${placeholders.join(', ')}
+          ON DUPLICATE KEY UPDATE
+            easy_solved = VALUES(easy_solved),
+            medium_solved = VALUES(medium_solved),
+            hard_solved = VALUES(hard_solved),
+            total_solved = VALUES(total_solved),
+            daily_start_total = IF(baseline_cycle != VALUES(baseline_cycle) OR baseline_cycle IS NULL, VALUES(daily_start_total), daily_start_total),
+            baseline_cycle = VALUES(baseline_cycle),
+            daily_solved = VALUES(daily_solved),
+            weekly_solved = VALUES(weekly_solved),
+            monthly_solved = VALUES(monthly_solved),
+            ranking = VALUES(ranking),
+            contest_rating = VALUES(contest_rating),
+            contest_global_rank = VALUES(contest_global_rank),
+            last_fetch_status = VALUES(last_fetch_status),
+            last_fetch_error = VALUES(last_fetch_error),
+            checksum_valid = VALUES(checksum_valid),
+            updated_at = NOW()
+        `;
+        await pool.query(sql, values);
+      }
 
-          // Check contest submissions
-          if (items.length > 0) {
-            const evalResults = await leetcodeService.checkStudentSolvedProblems(st.leetcode_username, items);
-            for (const er of evalResults) {
-              if (!er.question_list_item_id) continue;
-              await pool.query(
-                `INSERT INTO student_question_status 
-                  (student_id, question_list_item_id, solved, solved_at, checked_at, verified_via)
-                 VALUES (?, ?, ?, ?, NOW(), ?)
-                 ON DUPLICATE KEY UPDATE solved = VALUES(solved), solved_at = VALUES(solved_at), checked_at = NOW()`,
-                [st.id, er.question_list_item_id, er.solved, er.solved_at, er.verified_via]
-              );
+      if (statusToFlush.length > 0) {
+        const successIds = statusToFlush.filter(s => s.success).map(s => s.id);
+        const failedIds = statusToFlush.filter(s => !s.success).map(s => s.id);
+        if (successIds.length > 0) {
+          await pool.query("UPDATE students SET sync_status = 'Success', last_synced_at = NOW() WHERE id IN (?)", [successIds]);
+        }
+        if (failedIds.length > 0) {
+          await pool.query("UPDATE students SET sync_status = 'Failed', last_synced_at = NOW() WHERE id IN (?)", [failedIds]);
+        }
+      }
+
+      if (qStatusToFlush.length > 0) {
+        const placeholders = [];
+        const values = [];
+        for (const item of qStatusToFlush) {
+          placeholders.push('(?, ?, ?, ?, NOW(), ?)');
+          values.push(item.studentId, item.questionListItemId, item.solved ? 1 : 0, item.solvedAt || null, item.verifiedVia || 'recent_ac_submissions');
+        }
+        const sql = `
+          INSERT INTO student_question_status 
+            (student_id, question_list_item_id, solved, solved_at, checked_at, verified_via)
+          VALUES ${placeholders.join(', ')}
+          ON DUPLICATE KEY UPDATE
+            solved = VALUES(solved),
+            solved_at = VALUES(solved_at),
+            checked_at = NOW(),
+            verified_via = VALUES(verified_via)
+        `;
+        await pool.query(sql, values);
+      }
+    }
+
+    let nextIdx = 0;
+    const CONCURRENCY = Math.min(35, students.length);
+
+    async function worker() {
+      while (nextIdx < students.length) {
+        const st = students[nextIdx++];
+        try {
+          const statsResult = await leetcodeService.fetchUserLeetcodeStats(st.leetcode_username);
+          if (statsResult.status === 'OK' && statsResult.data) {
+            const d = statsResult.data;
+            const existing = existingMap.get(st.id) || null;
+            const { dailyStartTotal, baselineCycle, dailySolved } = baselineService.resolveDailyBaseline(d.total_solved, existing, d.daily_solved);
+
+            statsBuffer.push({
+              studentId: st.id,
+              easySolved: d.easy_solved,
+              mediumSolved: d.medium_solved,
+              hardSolved: d.hard_solved,
+              totalSolved: d.total_solved,
+              dailyStartTotal,
+              baselineCycle,
+              dailySolved,
+              weeklySolved: d.weekly_solved || 0,
+              monthlySolved: d.monthly_solved || 0,
+              ranking: d.ranking,
+              contestRating: d.contest_rating,
+              contestGlobalRank: d.contest_global_rank,
+              lastFetchStatus: 'OK',
+              lastFetchError: null,
+              checksumValid: d.checksum_valid
+            });
+            statusBuffer.push({ id: st.id, success: true });
+            syncedCount++;
+
+            // 2-Way contest question verification (contest participation + recent ACs)
+            if (items.length > 0) {
+              const evalRes = leetcodeService.evaluateStudentContestProblems({
+                studentId: st.id,
+                username: st.leetcode_username,
+                contestNumber: contest.contest_number,
+                contestType: contest.contest_type,
+                contestName: contest.name,
+                contestItems: items,
+                contestHistory: d.contest_history,
+                recentAcSubmissions: d.recent_ac_submissions
+              });
+
+              for (const er of evalRes.itemResults) {
+                questionStatusBuffer.push({
+                  studentId: st.id,
+                  questionListItemId: er.questionListItemId,
+                  solved: er.solved,
+                  solvedAt: er.solvedAt,
+                  verifiedVia: er.verifiedVia
+                });
+              }
             }
+          } else {
+            statusBuffer.push({ id: st.id, success: false });
+          }
+        } catch (err) {
+          statusBuffer.push({ id: st.id, success: false });
+        } finally {
+          if (statsBuffer.length >= FLUSH_CHUNK || questionStatusBuffer.length >= FLUSH_CHUNK) {
+            await flushBuffers();
           }
         }
-      }));
+      }
     }
+
+    const workers = Array.from({ length: CONCURRENCY }, () => worker());
+    await Promise.allSettled(workers);
+    await flushBuffers();
 
     res.json({
       success: true,
@@ -682,7 +866,7 @@ async function exportContestReport(req, res, next) {
     const isAllYears = !yearParam || yearParam === 'all' || yearParam === '0';
     const yearNum = !isAllYears ? parseInt(yearParam, 10) : null;
 
-    // Fetch contest data using existing logic
+    // Fetch contest data
     const [allLists] = await pool.query('SELECT * FROM question_lists');
     const contest = allLists.find(l => slugify(l.name) === contestSlug || String(l.id) === contestSlug);
 
@@ -704,9 +888,13 @@ async function exportContestReport(req, res, next) {
           : { whereSql: '', params: [] });
 
     const [students] = await pool.query(
-      `SELECT s.id, s.roll_number, s.name, s.leetcode_username, s.year_of_study, u.name AS proctor_name
+      `SELECT s.id, s.roll_number, s.name, s.leetcode_username, s.year_of_study,
+              COALESCE(p.full_name, u.name) AS proctor_name,
+              ls.ranking, ls.contest_rating, ls.contest_global_rank, ls.total_solved, ls.easy_solved, ls.medium_solved, ls.hard_solved
        FROM students s
-       LEFT JOIN users u ON s.proctor_id = u.id
+       LEFT JOIN proctors p ON s.proctor_id = p.id
+       LEFT JOIN users u ON p.user_id = u.id
+       LEFT JOIN leetcode_stats ls ON s.id = ls.student_id
        ${whereSql}
        ORDER BY s.year_of_study ASC, s.roll_number ASC`,
       params
@@ -722,36 +910,531 @@ async function exportContestReport(req, res, next) {
     const statusMap = new Map();
     statuses.forEach(st => statusMap.set(`${st.student_id}_${st.question_list_item_id}`, Boolean(st.solved)));
 
-    const rows = students.map((st, idx) => {
+    const fmtNum = (n, defaultVal = 'N/A') => {
+      if (n === null || n === undefined || n === '') return defaultVal;
+      const num = Number(n);
+      if (isNaN(num)) return defaultVal;
+      return num.toLocaleString('en-US');
+    };
+
+    // Determine if proctor column should be shown (if any non-4th year student is present)
+    const showProctorColumn = students.some(st => st.year_of_study !== 4);
+
+    // Build headers list
+    const headers = [
+      'S.No',
+      'Register No',
+      'Name',
+      'LeetCode ID',
+      'Year'
+    ];
+    if (showProctorColumn) {
+      headers.push('Proctor');
+    }
+    headers.push(
+      'Contest Attended',
+      'Contest Ranking',
+      'No of Problems Solved in Contest',
+      'Contest Easy Solved',
+      'Contest Medium Solved',
+      'Contest Hard Solved'
+    );
+
+    // Add Q1..Q4 headers
+    items.forEach((it, qIdx) => {
+      const qTitle = it.resolved_title || it.input_title || `Question ${qIdx + 1}`;
+      headers.push(`Q${qIdx + 1}: ${qTitle}`);
+    });
+
+    headers.push(
+      'Contest Rating',
+      'Global Ranking',
+      'Total No of Problems Solved',
+      'No of Easy',
+      'No of Medium',
+      'No of Hard'
+    );
+
+    let totalAttendedCount = 0;
+    let totalNotAttendedCount = 0;
+
+    const dataRows = students.map((st, idx) => {
       let solvedCount = 0;
-      const row = {
-        'S.No': idx + 1,
-        'Register Number': st.roll_number,
-        'Student Name': st.name,
-        'Academic Year': `Year ${st.year_of_study}`,
-        'Proctor': st.proctor_name || 'Dr. Anitha Kumar',
-        'LeetCode Username': st.leetcode_username
-      };
+      let contestEasySolved = 0;
+      let contestMediumSolved = 0;
+      let contestHardSolved = 0;
+
+      const itemSolvedMap = {};
 
       items.forEach((it, qIdx) => {
         const isSolved = Boolean(statusMap.get(`${st.id}_${it.id}`));
-        if (isSolved) solvedCount++;
-        row[`Q${qIdx + 1}: ${it.resolved_title || it.input_title}`] = isSolved ? 'SOLVED' : 'UNSOLVED';
+        if (isSolved) {
+          solvedCount++;
+          const diff = (it.difficulty || '').toLowerCase();
+          if (diff === 'easy') contestEasySolved++;
+          else if (diff === 'medium') contestMediumSolved++;
+          else if (diff === 'hard') contestHardSolved++;
+        }
+        const qTitle = it.resolved_title || it.input_title || `Question ${qIdx + 1}`;
+        itemSolvedMap[`Q${qIdx + 1}: ${qTitle}`] = isSolved ? 1 : 0;
       });
 
-      row['Total Solved'] = solvedCount;
-      row['Contest Status'] = solvedCount > 0 ? 'Attended' : 'Not Attended';
-      return row;
+      if (solvedCount > 0) {
+        totalAttendedCount++;
+      } else {
+        totalNotAttendedCount++;
+      }
+
+      const rowObj = {
+        'S.No': idx + 1,
+        'Register No': st.roll_number,
+        'Name': st.name,
+        'LeetCode ID': st.leetcode_username,
+        'Year': `Year ${st.year_of_study}`,
+      };
+
+      if (showProctorColumn) {
+        rowObj['Proctor'] = st.year_of_study === 4 ? 'N/A' : (st.proctor_name || 'Unassigned');
+      }
+
+      rowObj['Contest Attended'] = solvedCount > 0 ? 'Yes' : 'No';
+      rowObj['Contest Ranking'] = st.contest_global_rank ? fmtNum(st.contest_global_rank) : 'N/A';
+      rowObj['No of Problems Solved in Contest'] = solvedCount;
+      rowObj['Contest Easy Solved'] = contestEasySolved;
+      rowObj['Contest Medium Solved'] = contestMediumSolved;
+      rowObj['Contest Hard Solved'] = contestHardSolved;
+
+      Object.assign(rowObj, itemSolvedMap);
+
+      rowObj['Contest Rating'] = st.contest_rating != null ? fmtNum(Math.round(Number(st.contest_rating)), '0') : '0';
+      rowObj['Global Ranking'] = (st.contest_global_rank || st.ranking) ? fmtNum(st.contest_global_rank || st.ranking) : 'N/A';
+      rowObj['Total No of Problems Solved'] = fmtNum(st.total_solved || 0, '0');
+      rowObj['No of Easy'] = fmtNum(st.easy_solved || 0, '0');
+      rowObj['No of Medium'] = fmtNum(st.medium_solved || 0, '0');
+      rowObj['No of Hard'] = fmtNum(st.hard_solved || 0, '0');
+
+      return rowObj;
     });
 
-    const worksheet = xlsx.utils.json_to_sheet(rows);
-    const workbook = xlsx.utils.book_new();
-    xlsx.utils.book_append_sheet(workbook, worksheet, 'Contest Results');
+    // Create ExcelJS Workbook
+    const ExcelJS = require('exceljs');
+    const workbook = new ExcelJS.Workbook();
+    const worksheet = workbook.addWorksheet('Contest Report');
 
-    const buffer = xlsx.write(workbook, { type: 'buffer', bookType: 'xlsx' });
+    // Add Header Row
+    const headerRow = worksheet.addRow(headers);
+    headerRow.height = 36;
+    headerRow.font = { name: 'Segoe UI', size: 10, bold: true, color: { argb: 'FF1F2933' } };
+    headerRow.fill = { type: 'pattern', pattern: 'solid', fgColor: { argb: 'FFF0F4F8' } };
+
+    headerRow.eachCell((cell) => {
+      cell.alignment = { horizontal: 'center', vertical: 'middle', wrapText: true };
+      cell.border = {
+        top: { style: 'thin', color: { argb: 'FFCBD5E1' } },
+        left: { style: 'thin', color: { argb: 'FFCBD5E1' } },
+        bottom: { style: 'medium', color: { argb: 'FF94A3B8' } },
+        right: { style: 'thin', color: { argb: 'FFCBD5E1' } }
+      };
+    });
+
+    // Add Data Rows
+    dataRows.forEach((rowObj) => {
+      const rowValues = headers.map(h => rowObj[h] !== undefined ? rowObj[h] : '');
+      const row = worksheet.addRow(rowValues);
+      row.height = 24;
+
+      row.eachCell((cell, colNumber) => {
+        const colHeader = headers[colNumber - 1] || '';
+
+        // Base cell style
+        cell.alignment = { horizontal: 'center', vertical: 'middle', wrapText: true };
+        cell.font = { name: 'Segoe UI', size: 10, color: { argb: 'FF334155' } };
+        cell.border = {
+          top: { style: 'thin', color: { argb: 'FFE2E8F0' } },
+          left: { style: 'thin', color: { argb: 'FFE2E8F0' } },
+          bottom: { style: 'thin', color: { argb: 'FFE2E8F0' } },
+          right: { style: 'thin', color: { argb: 'FFE2E8F0' } }
+        };
+
+        // 1. Contest Attended Column: Light Green for 'Yes', Light Red for 'No'
+        if (colHeader === 'Contest Attended') {
+          if (cell.value === 'Yes') {
+            cell.fill = { type: 'pattern', pattern: 'solid', fgColor: { argb: 'FFDCFCE7' } };
+            cell.font = { name: 'Segoe UI', size: 10, bold: true, color: { argb: 'FF166534' } };
+          } else {
+            cell.fill = { type: 'pattern', pattern: 'solid', fgColor: { argb: 'FFFEE2E2' } };
+            cell.font = { name: 'Segoe UI', size: 10, bold: true, color: { argb: 'FF991B1B' } };
+          }
+        }
+
+        // 2. No of Problems Solved in Contest Column: Light Green for > 0, Light Red for 0
+        else if (colHeader === 'No of Problems Solved in Contest') {
+          const numVal = Number(cell.value);
+          if (numVal > 0) {
+            cell.fill = { type: 'pattern', pattern: 'solid', fgColor: { argb: 'FFDCFCE7' } };
+            cell.font = { name: 'Segoe UI', size: 10, bold: true, color: { argb: 'FF166534' } };
+          } else {
+            cell.fill = { type: 'pattern', pattern: 'solid', fgColor: { argb: 'FFFEE2E2' } };
+            cell.font = { name: 'Segoe UI', size: 10, bold: true, color: { argb: 'FF991B1B' } };
+          }
+        }
+
+        // 3. Question Columns (Q1: ..., Q2: ..., etc.): Light Green for 1, Light Red for 0
+        else if (/^Q\d+:/i.test(colHeader)) {
+          if (Number(cell.value) === 1) {
+            cell.fill = { type: 'pattern', pattern: 'solid', fgColor: { argb: 'FFDCFCE7' } };
+            cell.font = { name: 'Segoe UI', size: 10, bold: true, color: { argb: 'FF166534' } };
+          } else {
+            cell.fill = { type: 'pattern', pattern: 'solid', fgColor: { argb: 'FFFEE2E2' } };
+            cell.font = { name: 'Segoe UI', size: 10, color: { argb: 'FF991B1B' } };
+          }
+        }
+      });
+    });
+
+    // Enable Excel AutoFilter dropdowns across all header columns
+    if (dataRows.length > 0) {
+      worksheet.autoFilter = {
+        from: { row: 1, column: 1 },
+        to: { row: dataRows.length + 1, column: headers.length }
+      };
+    }
+
+    // Add Spacer Row
+    worksheet.addRow([]);
+
+    // Add Summary Rows
+    const summaryRowsData = [
+      { label: 'Total No of Students', value: students.length, color: 'FFE2E8F0', textColor: 'FF1E293B' },
+      { label: 'No of Students Attended', value: totalAttendedCount, color: 'FFDCFCE7', textColor: 'FF166534' },
+      { label: 'No of Students Not Attended', value: totalNotAttendedCount, color: 'FFFEE2E2', textColor: 'FF991B1B' }
+    ];
+
+    summaryRowsData.forEach((sData) => {
+      const summaryValues = new Array(headers.length).fill('');
+      summaryValues[1] = sData.label; // In Register No column
+      summaryValues[2] = sData.value; // Value in Name column
+
+      const sRow = worksheet.addRow(summaryValues);
+      sRow.height = 26;
+
+      const labelCell = sRow.getCell(2);
+      const valCell = sRow.getCell(3);
+
+      labelCell.value = sData.label;
+      labelCell.font = { name: 'Segoe UI', size: 10, bold: true, color: { argb: sData.textColor } };
+      labelCell.alignment = { horizontal: 'center', vertical: 'middle' };
+      labelCell.fill = { type: 'pattern', pattern: 'solid', fgColor: { argb: sData.color } };
+      labelCell.border = {
+        top: { style: 'thin', color: { argb: 'FFCBD5E1' } },
+        left: { style: 'thin', color: { argb: 'FFCBD5E1' } },
+        bottom: { style: 'thin', color: { argb: 'FFCBD5E1' } },
+        right: { style: 'thin', color: { argb: 'FFCBD5E1' } }
+      };
+
+      valCell.value = sData.value;
+      valCell.font = { name: 'Segoe UI', size: 11, bold: true, color: { argb: sData.textColor } };
+      valCell.alignment = { horizontal: 'center', vertical: 'middle' };
+      valCell.fill = { type: 'pattern', pattern: 'solid', fgColor: { argb: sData.color } };
+      valCell.border = {
+        top: { style: 'thin', color: { argb: 'FFCBD5E1' } },
+        left: { style: 'thin', color: { argb: 'FFCBD5E1' } },
+        bottom: { style: 'thin', color: { argb: 'FFCBD5E1' } },
+        right: { style: 'thin', color: { argb: 'FFCBD5E1' } }
+      };
+    });
+
+    // Adjust Column Widths
+    worksheet.columns.forEach((col, idx) => {
+      const headerText = headers[idx] || '';
+
+      // If header is Q1: ..., Q2: ..., wrap & limit width to 18
+      if (/^Q\d+:/i.test(headerText)) {
+        col.width = 18;
+      } else {
+        let maxLen = headerText.length;
+        dataRows.forEach(rowObj => {
+          const val = rowObj[headerText];
+          if (val !== null && val !== undefined) {
+            const len = String(val).length;
+            if (len > maxLen) maxLen = len;
+          }
+        });
+        col.width = Math.min(Math.max(maxLen + 4, 12), 30);
+      }
+    });
+
+    const buffer = await workbook.xlsx.writeBuffer();
 
     res.setHeader('Content-Type', 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet');
     res.setHeader('Content-Disposition', `attachment; filename=Contest_Report_${contestSlug}_${isAllYears ? 'All_Years' : `Year_${yearNum}`}.xlsx`);
+    res.send(buffer);
+  } catch (err) {
+    next(err);
+  }
+}
+
+async function getStudentContestHistory(req, res, next) {
+  try {
+    const { studentId } = req.params;
+    const { contestSlug } = req.query;
+
+    const [stRows] = await pool.query(
+      `SELECT s.id, s.roll_number, s.name, s.leetcode_username, s.year_of_study,
+              COALESCE(p.full_name, u.name) AS proctor_name, u.email AS college_email,
+              ls.ranking, ls.contest_rating, ls.contest_global_rank
+       FROM students s
+       LEFT JOIN proctors p ON s.proctor_id = p.id
+       LEFT JOIN users u ON p.user_id = u.id
+       LEFT JOIN leetcode_stats ls ON s.id = ls.student_id
+       WHERE s.id = ? OR s.roll_number = ? LIMIT 1`,
+      [studentId, studentId]
+    );
+
+    if (stRows.length === 0) {
+      return res.status(404).json({ success: false, message: 'Student not found' });
+    }
+
+    const st = stRows[0];
+    const realStudentId = st.id;
+
+    // Fetch all contests
+    const [allContests] = await pool.query('SELECT * FROM question_lists ORDER BY id DESC');
+
+    // Find current contest (matching contestSlug or latest)
+    let currentContestObj = null;
+    if (contestSlug) {
+      currentContestObj = allContests.find(c => slugify(c.name) === contestSlug || String(c.id) === String(contestSlug));
+    }
+    if (!currentContestObj && allContests.length > 0) {
+      currentContestObj = allContests[0];
+    }
+
+    let currentContestData = null;
+    if (currentContestObj) {
+      const [items] = await pool.query(
+        `SELECT id, input_title, resolved_title, resolved_slug, difficulty FROM question_list_items WHERE question_list_id = ? ORDER BY id ASC`,
+        [currentContestObj.id]
+      );
+
+      const itemIds = items.map(i => i.id);
+      let statuses = [];
+      if (itemIds.length > 0) {
+        const [stRowsRes] = await pool.query(
+          `SELECT question_list_item_id, solved FROM student_question_status WHERE student_id = ? AND question_list_item_id IN (?)`,
+          [realStudentId, itemIds]
+        );
+        statuses = stRowsRes;
+      }
+
+      const statusMap = new Map();
+      statuses.forEach(s => statusMap.set(s.question_list_item_id, Boolean(s.solved)));
+
+      let solvedCount = 0;
+      let easyCount = 0;
+      let mediumCount = 0;
+      let hardCount = 0;
+
+      const exactProblems = items.map((it, idx) => {
+        const solved = Boolean(statusMap.get(it.id));
+        if (solved) {
+          solvedCount++;
+          const diff = (it.difficulty || '').toLowerCase();
+          if (diff === 'easy') easyCount++;
+          else if (diff === 'medium') mediumCount++;
+          else if (diff === 'hard') hardCount++;
+        }
+        return {
+          orderNum: idx + 1,
+          title: it.resolved_title || it.input_title || `Question ${idx + 1}`,
+          slug: it.resolved_slug || '',
+          difficulty: it.difficulty || 'Medium',
+          solved
+        };
+      });
+
+      const totalProblems = items.length;
+      const solvePercentage = totalProblems > 0 ? Math.round((solvedCount / totalProblems) * 100) : 0;
+
+      currentContestData = {
+        contestName: currentContestObj.name,
+        contestSlug: slugify(currentContestObj.name),
+        contestType: currentContestObj.contest_type || 'weekly',
+        contestDate: currentContestObj.created_at ? new Date(currentContestObj.created_at).toISOString() : new Date().toISOString(),
+        status: solvedCount > 0 ? 'Attended' : 'Not Attended',
+        rank: st.contest_global_rank ? Math.round(Number(st.contest_global_rank)) : null,
+        problemsSolved: solvedCount,
+        totalProblems,
+        solvePercentage,
+        easyCount,
+        mediumCount,
+        hardCount,
+        rankImprovementPct: null,
+        solvedDelta: null,
+        exactProblems
+      };
+    }
+
+    // History of all contests
+    const history = [];
+    for (const c of allContests) {
+      const [cItems] = await pool.query(
+        `SELECT id, difficulty FROM question_list_items WHERE question_list_id = ?`,
+        [c.id]
+      );
+      if (cItems.length === 0) continue;
+
+      const cItemIds = cItems.map(i => i.id);
+      const [cStatuses] = await pool.query(
+        `SELECT question_list_item_id, solved FROM student_question_status WHERE student_id = ? AND question_list_item_id IN (?)`,
+        [realStudentId, cItemIds]
+      );
+
+      const statusMap = new Map();
+      cStatuses.forEach(s => statusMap.set(s.question_list_item_id, Boolean(s.solved)));
+
+      let solvedCount = 0;
+      let easyCount = 0;
+      let mediumCount = 0;
+      let hardCount = 0;
+
+      cItems.forEach(it => {
+        if (statusMap.get(it.id)) {
+          solvedCount++;
+          const diff = (it.difficulty || '').toLowerCase();
+          if (diff === 'easy') easyCount++;
+          else if (diff === 'medium') mediumCount++;
+          else if (diff === 'hard') hardCount++;
+        }
+      });
+
+      history.push({
+        contestName: c.name,
+        contestSlug: slugify(c.name),
+        contestType: c.contest_type || 'weekly',
+        contestDate: c.created_at ? new Date(c.created_at).toISOString() : new Date().toISOString(),
+        status: solvedCount > 0 ? 'Attended' : 'Not Attended',
+        rank: st.contest_global_rank ? Math.round(Number(st.contest_global_rank)) : null,
+        problemsSolved: solvedCount,
+        totalProblems: cItems.length,
+        easyCount,
+        mediumCount,
+        hardCount,
+        rating: Math.round(Number(st.contest_rating) || 1500),
+        ratingChange: 0,
+        previousRank: null,
+        rankImprovementPct: null,
+        solvedDelta: null
+      });
+    }
+
+    // Calculate rankImprovementPct & solvedDelta across contest history
+    for (let i = 0; i < history.length; i++) {
+      const curr = history[i];
+      const prev = history[i + 1]; // Previous contest in time
+      if (prev) {
+        curr.previousRank = prev.rank;
+        curr.solvedDelta = curr.problemsSolved - prev.problemsSolved;
+
+        if (prev.problemsSolved > 0 || curr.problemsSolved > 0) {
+          const prevPct = (prev.problemsSolved / (prev.totalProblems || 1)) * 100;
+          const currPct = (curr.problemsSolved / (curr.totalProblems || 1)) * 100;
+          curr.rankImprovementPct = parseFloat((currPct - prevPct).toFixed(1));
+        } else {
+          curr.rankImprovementPct = 0;
+        }
+      } else {
+        curr.previousRank = null;
+        curr.solvedDelta = null;
+        curr.rankImprovementPct = null;
+      }
+    }
+
+    if (currentContestData) {
+      const prevContest = history.find(h => h.contestSlug !== currentContestData.contestSlug);
+      if (prevContest) {
+        currentContestData.solvedDelta = currentContestData.problemsSolved - prevContest.problemsSolved;
+        const prevPct = (prevContest.problemsSolved / (prevContest.totalProblems || 1)) * 100;
+        const currPct = (currentContestData.problemsSolved / (currentContestData.totalProblems || 1)) * 100;
+        currentContestData.rankImprovementPct = parseFloat((currPct - prevPct).toFixed(1));
+      } else {
+        currentContestData.solvedDelta = null;
+        currentContestData.rankImprovementPct = null;
+      }
+    }
+
+    res.json({
+      success: true,
+      data: {
+        student: {
+          id: String(st.id),
+          name: st.name,
+          registerNumber: st.roll_number,
+          leetcodeUsername: st.leetcode_username,
+          year: st.year_of_study,
+          section: st.section || 'A',
+          proctorName: st.proctor_name || 'Unassigned',
+          collegeEmail: st.college_email || ''
+        },
+        currentContest: currentContestData,
+        history
+      }
+    });
+  } catch (err) {
+    next(err);
+  }
+}
+
+async function exportStudentContestReport(req, res, next) {
+  try {
+    const { studentId } = req.params;
+
+    const [stRows] = await pool.query(
+      `SELECT s.id, s.roll_number, s.name, s.leetcode_username, s.year_of_study,
+              COALESCE(p.full_name, u.name) AS proctor_name,
+              ls.ranking, ls.contest_rating, ls.contest_global_rank, ls.total_solved, ls.easy_solved, ls.medium_solved, ls.hard_solved
+       FROM students s
+       LEFT JOIN proctors p ON s.proctor_id = p.id
+       LEFT JOIN users u ON p.user_id = u.id
+       LEFT JOIN leetcode_stats ls ON s.id = ls.student_id
+       WHERE s.id = ? OR s.roll_number = ? LIMIT 1`,
+      [studentId, studentId]
+    );
+
+    if (stRows.length === 0) {
+      return res.status(404).send('Student not found');
+    }
+
+    const st = stRows[0];
+    const ExcelJS = require('exceljs');
+    const workbook = new ExcelJS.Workbook();
+    const worksheet = workbook.addWorksheet(`Student Report - ${st.roll_number}`);
+
+    worksheet.columns = [
+      { header: 'Property', key: 'prop', width: 25 },
+      { header: 'Value', key: 'val', width: 35 }
+    ];
+
+    const rows = [
+      { prop: 'Student Name', val: st.name },
+      { prop: 'Register No', val: st.roll_number },
+      { prop: 'LeetCode Handle', val: st.leetcode_username },
+      { prop: 'Year of Study', val: `Year ${st.year_of_study}` },
+      { prop: 'Section', val: st.section || 'A' },
+      { prop: 'Proctor Name', val: st.proctor_name || 'Unassigned' },
+      { prop: 'Contest Global Rank', val: st.contest_global_rank ? st.contest_global_rank.toLocaleString() : 'N/A' },
+      { prop: 'Contest Rating', val: st.contest_rating ? Math.round(Number(st.contest_rating)).toLocaleString() : '1500' },
+      { prop: 'Total Solved', val: st.total_solved || 0 },
+      { prop: 'Easy Solved', val: st.easy_solved || 0 },
+      { prop: 'Medium Solved', val: st.medium_solved || 0 },
+      { prop: 'Hard Solved', val: st.hard_solved || 0 }
+    ];
+
+    rows.forEach(r => worksheet.addRow(r));
+
+    const buffer = await workbook.xlsx.writeBuffer();
+    res.setHeader('Content-Type', 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet');
+    res.setHeader('Content-Disposition', `attachment; filename=Student_Report_${st.roll_number}.xlsx`);
     res.send(buffer);
   } catch (err) {
     next(err);
@@ -767,5 +1450,7 @@ module.exports = {
   getCurrentContest,
   getContestDetail,
   syncContestYear,
-  exportContestReport
+  exportContestReport,
+  getStudentContestHistory,
+  exportStudentContestReport
 };

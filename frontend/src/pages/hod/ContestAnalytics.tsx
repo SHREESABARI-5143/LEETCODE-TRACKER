@@ -1,4 +1,4 @@
-import React, { useState, useEffect, useCallback } from 'react';
+import React, { useState, useEffect, useCallback, useMemo } from 'react';
 import {
   Trophy,
   Users,
@@ -16,12 +16,17 @@ import {
   Filter,
   Sparkles,
   Zap,
+  ArrowUpDown,
+  ArrowUp,
+  ArrowDown,
+  RotateCcw
 } from 'lucide-react';
 import { useNavigate } from 'react-router-dom';
 import { useAuthStore } from '../../store/authStore';
 import AddContestModal from '../../components/contest/AddContestModal';
 import PastContestsAnalysis from '../../components/contest/PastContestsAnalysis';
 import StudentContestHistoryModal from '../../components/contest/StudentContestHistoryModal';
+import ExcelColumnFilter, { FilterValue } from '../../components/ui/ExcelColumnFilter';
 
 const API = '/api/v1';
 
@@ -106,7 +111,7 @@ interface CurrentContestData {
 }
 
 export default function ContestAnalytics() {
-  const { token } = useAuthStore();
+  const { user, token } = useAuthStore();
   const navigate = useNavigate();
 
   // Tab: 'current' = active/latest contest view; 'past' = past contests grid
@@ -128,11 +133,141 @@ export default function ContestAnalytics() {
   const [isAddModalOpen, setIsAddModalOpen] = useState(false);
   const [selectedStudentId, setSelectedStudentId] = useState<string | null>(null);
 
-  // Student Performance Filters
+  // Filters & Sorting
   const [search, setSearch] = useState('');
-  const [statusFilter, setStatusFilter] = useState<'All' | 'Attended' | 'Not Attended'>('All');
-  const [sectionFilter, setSectionFilter] = useState<string>('All');
-  const [proctorFilter, setProctorFilter] = useState<string>('All');
+  const [sortField, setSortField] = useState<string>('rank');
+  const [sortAsc, setSortAsc] = useState<boolean>(true);
+  const [columnFilters, setColumnFilters] = useState<Record<string, FilterValue | null>>({});
+
+  const handleSort = (field: string) => {
+    if (sortField === field) {
+      setSortAsc(!sortAsc);
+    } else {
+      setSortField(field);
+      setSortAsc(field === 'name' || field === 'registerNumber');
+    }
+  };
+
+  const handleColumnFilterChange = (columnId: string, val: FilterValue | null) => {
+    setColumnFilters((prev) => ({ ...prev, [columnId]: val }));
+  };
+
+  const clearAllFilters = () => {
+    setSearch('');
+    setColumnFilters({});
+    setSortField('rank');
+    setSortAsc(true);
+  };
+
+  const renderSortIcon = (field: string) => {
+    if (sortField !== field) {
+      return <ArrowUpDown size={12} className="inline ml-1 text-gray-300 opacity-60 group-hover:opacity-100" />;
+    }
+    return sortAsc ? (
+      <ArrowUp size={12} className="inline ml-1 text-amber-600 font-bold" />
+    ) : (
+      <ArrowDown size={12} className="inline ml-1 text-amber-600 font-bold" />
+    );
+  };
+
+  const isFiltered =
+    Boolean(search) ||
+    Object.values(columnFilters).some((v) => v !== null) ||
+    sortField !== 'rank' ||
+    !sortAsc;
+
+  const students = data?.students || [];
+
+  // Extract unique options for column filters
+  const sectionOptions = useMemo(() => {
+    return Array.from(new Set(students.map((s) => String(s.section))))
+      .filter(Boolean)
+      .sort()
+      .map((val) => ({ value: val, label: `Section ${val}` }));
+  }, [students]);
+
+  const proctorOptions = useMemo(() => {
+    return Array.from(new Set(students.map((s) => String(s.proctorName))))
+      .filter((p) => p && p !== 'Unassigned')
+      .sort()
+      .map((val) => ({ value: val, label: val }));
+  }, [students]);
+
+  const statusOptions = [
+    { value: 'Attended', label: 'Attended' },
+    { value: 'Not Attended', label: 'Not Attended' },
+  ];
+
+  const solvedOptions = [
+    { value: '4', label: '4 Solved' },
+    { value: '3', label: '3 Solved' },
+    { value: '2', label: '2 Solved' },
+    { value: '1', label: '1 Solved' },
+    { value: '0', label: '0 Solved' },
+  ];
+
+  const processedStudents = useMemo(() => {
+    let result = [...students];
+
+    // Search filter
+    if (search) {
+      const q = search.toLowerCase();
+      result = result.filter(
+        (s) =>
+          s.name.toLowerCase().includes(q) ||
+          s.registerNumber.toLowerCase().includes(q) ||
+          s.leetcodeUsername.toLowerCase().includes(q)
+      );
+    }
+
+    // Column filters
+    Object.entries(columnFilters).forEach(([colId, filterVal]) => {
+      if (!filterVal) return;
+
+      if (filterVal.type === 'checkbox') {
+        const selected = filterVal.selectedValues;
+        if (selected.length === 0) {
+          result = [];
+          return;
+        }
+        if (colId === 'section') {
+          result = result.filter((s) => selected.includes(String(s.section)));
+        } else if (colId === 'proctor') {
+          result = result.filter((s) => selected.includes(String(s.proctorName)));
+        } else if (colId === 'status') {
+          result = result.filter((s) => selected.includes(s.status));
+        } else if (colId === 'solvedCount') {
+          result = result.filter((s) => selected.includes(String(s.solvedCount)));
+        }
+      }
+    });
+
+    // Sorting
+    result.sort((a, b) => {
+      let aVal: any = a[sortField as keyof StudentRecord];
+      let bVal: any = b[sortField as keyof StudentRecord];
+
+      if (sortField === 'rank') {
+        aVal = a.rank ?? 999999;
+        bVal = b.rank ?? 999999;
+      }
+
+      if (aVal === bVal) return 0;
+      if (aVal === null || aVal === undefined) return 1;
+      if (bVal === null || bVal === undefined) return -1;
+
+      let comp = 0;
+      if (typeof aVal === 'string') {
+        comp = aVal.localeCompare(bVal);
+      } else {
+        comp = aVal < bVal ? -1 : 1;
+      }
+
+      return sortAsc ? comp : -comp;
+    });
+
+    return result;
+  }, [students, search, columnFilters, sortField, sortAsc]);
 
   const fetchCurrentContestAnalytics = useCallback(
     async (isRefresh = false, yearToFetch = selectedYear) => {
@@ -169,9 +304,7 @@ export default function ContestAnalytics() {
   const handleYearChange = (year: number | 'all') => {
     setSelectedYear(year);
     setSearch('');
-    setStatusFilter('All');
-    setSectionFilter('All');
-    setProctorFilter('All');
+    setColumnFilters({});
   };
 
   const handleSyncSelectedYear = async () => {
@@ -235,23 +368,7 @@ export default function ContestAnalytics() {
     }
   };
 
-  const students = data?.students || [];
-  const sections = Array.from(new Set(students.map((s) => s.section))).filter(Boolean).sort();
-  const proctors = Array.from(new Set(students.map((s) => s.proctorName))).filter(Boolean).sort();
 
-  const filteredStudents = students.filter((s) => {
-    const matchesSearch =
-      !search ||
-      s.name.toLowerCase().includes(search.toLowerCase()) ||
-      s.registerNumber.toLowerCase().includes(search.toLowerCase()) ||
-      s.leetcodeUsername.toLowerCase().includes(search.toLowerCase());
-
-    const matchesStatus = statusFilter === 'All' || s.status === statusFilter;
-    const matchesSection = sectionFilter === 'All' || s.section === sectionFilter;
-    const matchesProctor = proctorFilter === 'All' || s.proctorName === proctorFilter;
-
-    return matchesSearch && matchesStatus && matchesSection && matchesProctor;
-  });
 
   const contest = data?.currentContest;
   const summary = data?.summary;
@@ -553,106 +670,157 @@ export default function ContestAnalytics() {
 
           {/* SECTION 2: Student Performance Breakdown & Roster */}
           <div className="rounded-2xl bg-white border border-[#E5E7EB] p-6 shadow-sm space-y-4">
-            <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
-              <div>
-                <h3 className="text-base font-bold text-[#1F2933]">
-                  Student Performance ({filteredStudents.length} of {students.length})
-                </h3>
-                <p className="text-xs text-[#6B7280]">
-                  Click any student name to view comprehensive historical performance & comparison.
-                </p>
-              </div>
-            </div>
-
-            {/* Filter Controls Row */}
-            <div className="grid grid-cols-1 sm:grid-cols-4 gap-2.5 pt-1">
-              <div className="relative">
-                <Search size={14} className="absolute left-3 top-3 text-[#9CA3AF]" />
+            <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3 bg-[#FAFAFA] p-3 rounded-xl border border-[#E5E7EB]">
+              <div className="relative flex-1 max-w-md">
+                <Search size={14} className="absolute left-3 top-2.5 text-[#9CA3AF]" />
                 <input
                   type="text"
-                  placeholder="Search by name, reg no, username..."
+                  placeholder="Search student name, reg no, username..."
                   value={search}
                   onChange={(e) => setSearch(e.target.value)}
-                  className="w-full pl-9 pr-3 py-2 rounded-xl border border-[#E5E7EB] text-xs focus:outline-none focus:border-amber-400 bg-[#FAFAFA]"
+                  className="w-full pl-9 pr-3 py-1.5 rounded-lg border border-[#E5E7EB] text-xs focus:outline-none focus:border-amber-400 bg-white"
                 />
               </div>
 
-              <div>
-                <select
-                  value={statusFilter}
-                  onChange={(e) => setStatusFilter(e.target.value as any)}
-                  className="w-full px-3 py-2 rounded-xl border border-[#E5E7EB] text-xs font-semibold focus:outline-none bg-[#FAFAFA]"
-                >
-                  <option value="All">Contest Status: All</option>
-                  <option value="Attended">Attended Only</option>
-                  <option value="Not Attended">Not Attended Only</option>
-                </select>
-              </div>
-
-              <div>
-                <select
-                  value={sectionFilter}
-                  onChange={(e) => setSectionFilter(e.target.value)}
-                  className="w-full px-3 py-2 rounded-xl border border-[#E5E7EB] text-xs font-semibold focus:outline-none bg-[#FAFAFA]"
-                >
-                  <option value="All">Section: All</option>
-                  {sections.map((sec) => (
-                    <option key={sec} value={sec}>
-                      Section {sec}
-                    </option>
-                  ))}
-                </select>
-              </div>
-
-              <div>
-                <select
-                  value={proctorFilter}
-                  onChange={(e) => setProctorFilter(e.target.value)}
-                  className="w-full px-3 py-2 rounded-xl border border-[#E5E7EB] text-xs font-semibold focus:outline-none bg-[#FAFAFA]"
-                >
-                  <option value="All">Proctor: All</option>
-                  {proctors.map((p) => (
-                    <option key={p} value={p}>
-                      {p}
-                    </option>
-                  ))}
-                </select>
+              <div className="flex items-center gap-3">
+                <span className="text-xs font-semibold text-[#6B7280]">
+                  Showing <span className="font-bold text-[#1F2933]">{processedStudents.length}</span> of {students.length} students
+                </span>
+                {isFiltered && (
+                  <button
+                    type="button"
+                    onClick={clearAllFilters}
+                    className="px-3 py-1 rounded-lg border border-rose-200 bg-rose-50 text-rose-700 hover:bg-rose-100 text-xs font-bold transition-all flex items-center gap-1.5"
+                  >
+                    <RotateCcw size={12} /> Clear Filters
+                  </button>
+                )}
               </div>
             </div>
 
             {/* Student Table */}
             <div className="overflow-x-auto rounded-xl border border-[#F3F4F6]">
               <table className="w-full text-left text-xs border-collapse">
-                <thead className="sticky top-0 bg-[#FAFAFA] border-b border-[#E5E7EB] z-10">
-                  <tr className="text-[#6B7280] font-semibold">
-                    <th className="px-3.5 py-2.5 text-center w-10">#</th>
-                    <th className="px-3.5 py-2.5">Rank</th>
-                    <th className="px-3.5 py-2.5">Student Name</th>
-                    <th className="px-3.5 py-2.5">Reg No</th>
-                    {selectedYear === 'all' && <th className="px-3.5 py-2.5 text-center">Year</th>}
-                    <th className="px-3.5 py-2.5 text-center">Section</th>
-                    <th className="px-3.5 py-2.5">Proctor</th>
-                    <th className="px-3.5 py-2.5 text-center">Status</th>
-                    <th className="px-3.5 py-2.5 text-center">Contest Solved</th>
-                    <th className="px-3.5 py-2.5 text-center">Exact Questions Solved</th>
+                <thead className="sticky top-0 bg-[#FAFAFA] border-b border-[#E5E7EB] z-10 text-[11px] font-bold uppercase tracking-wider text-[#6B7280]">
+                  <tr>
+                    <th className="px-3 py-2.5 text-center w-10">#</th>
+
+                    <th className="px-3 py-2.5">
+                      <span onClick={() => handleSort('rank')} className="cursor-pointer select-none group flex items-center">
+                        RANK {renderSortIcon('rank')}
+                      </span>
+                    </th>
+
+                    <th className="px-3 py-2.5">
+                      <span onClick={() => handleSort('name')} className="cursor-pointer select-none group flex items-center">
+                        STUDENT {renderSortIcon('name')}
+                      </span>
+                    </th>
+
+                    <th className="px-3 py-2.5">
+                      <span onClick={() => handleSort('registerNumber')} className="cursor-pointer select-none group flex items-center">
+                        REG. NO {renderSortIcon('registerNumber')}
+                      </span>
+                    </th>
+
+                    {selectedYear === 'all' && (
+                      <th className="px-3 py-2.5 text-center">
+                        <span onClick={() => handleSort('year')} className="cursor-pointer select-none group flex items-center justify-center">
+                          YEAR {renderSortIcon('year')}
+                        </span>
+                      </th>
+                    )}
+
+                    <th className="px-3 py-2.5 text-center">
+                      <div className="flex items-center justify-center gap-1">
+                        <span onClick={() => handleSort('section')} className="cursor-pointer select-none group flex items-center">
+                          SEC {renderSortIcon('section')}
+                        </span>
+                        <ExcelColumnFilter
+                          columnId="section"
+                          columnLabel="Section"
+                          filterType="checkbox"
+                          options={sectionOptions}
+                          value={columnFilters['section']}
+                          onChange={(val) => handleColumnFilterChange('section', val)}
+                        />
+                      </div>
+                    </th>
+
+                    {selectedYear !== 4 && (
+                      <th className="px-3 py-2.5">
+                        <div className="flex items-center justify-between gap-1">
+                          <span onClick={() => handleSort('proctorName')} className="cursor-pointer select-none group flex items-center">
+                            PROCTOR {renderSortIcon('proctorName')}
+                          </span>
+                          <ExcelColumnFilter
+                            columnId="proctor"
+                            columnLabel="Proctor"
+                            filterType="checkbox"
+                            options={proctorOptions}
+                            value={columnFilters['proctor']}
+                            onChange={(val) => handleColumnFilterChange('proctor', val)}
+                          />
+                        </div>
+                      </th>
+                    )}
+
+                    <th className="px-3 py-2.5 text-center">
+                      <div className="flex items-center justify-center gap-1">
+                        <span onClick={() => handleSort('status')} className="cursor-pointer select-none group flex items-center">
+                          STATUS {renderSortIcon('status')}
+                        </span>
+                        <ExcelColumnFilter
+                          columnId="status"
+                          columnLabel="Status"
+                          filterType="checkbox"
+                          options={statusOptions}
+                          value={columnFilters['status']}
+                          onChange={(val) => handleColumnFilterChange('status', val)}
+                        />
+                      </div>
+                    </th>
+
+                    <th className="px-3 py-2.5 text-center">
+                      <div className="flex items-center justify-center gap-1">
+                        <span onClick={() => handleSort('solvedCount')} className="cursor-pointer select-none group flex items-center">
+                          CONTEST SOLVED {renderSortIcon('solvedCount')}
+                        </span>
+                        <ExcelColumnFilter
+                          columnId="solvedCount"
+                          columnLabel="Contest Solved"
+                          filterType="checkbox"
+                          options={solvedOptions}
+                          value={columnFilters['solvedCount']}
+                          onChange={(val) => handleColumnFilterChange('solvedCount', val)}
+                        />
+                      </div>
+                    </th>
+
+                    <th className="px-3 py-2.5 text-center">
+                      EXACT QUESTIONS SOLVED
+                    </th>
                   </tr>
                 </thead>
                 <tbody className="divide-y divide-[#F3F4F6]">
-                  {filteredStudents.length === 0 ? (
+                  {processedStudents.length === 0 ? (
                     <tr>
-                      <td colSpan={selectedYear === 'all' ? 10 : 9} className="px-4 py-8 text-center text-[#9CA3AF]">
+                      <td colSpan={selectedYear === 4 ? 8 : (selectedYear === 'all' ? 10 : 9)} className="px-4 py-8 text-center text-[#9CA3AF]">
                         No students match current search/filter criteria.
                       </td>
                     </tr>
                   ) : (
-                    filteredStudents.map((st, idx) => {
+                    processedStudents.map((st: any, idx: number) => {
                       const isAttended = st.status === 'Attended';
 
                       return (
                         <tr
                           key={st.id}
                           className="hover:bg-[#F9FAFB] transition-colors cursor-pointer"
-                          onClick={() => setSelectedStudentId(st.studentId || st.id)}
+                          onClick={() => {
+                            const role = user?.role || 'hod';
+                            navigate(`/${role}/student/${st.studentId || st.id}`);
+                          }}
                         >
                           <td className="px-3.5 py-2.5 text-center font-bold text-[#9CA3AF]">
                             {idx + 1}
@@ -680,9 +848,11 @@ export default function ContestAnalytics() {
                             {st.section}
                           </td>
 
-                          <td className="px-3.5 py-2.5 text-[#6B7280]">
-                            {st.proctorName}
-                          </td>
+                          {selectedYear !== 4 && (
+                            <td className="px-3.5 py-2.5 text-[#6B7280]">
+                              {st.year === 4 ? '-' : (st.proctorName || '-')}
+                            </td>
+                          )}
 
                           <td className="px-3.5 py-2.5 text-center">
                             <span
@@ -702,7 +872,7 @@ export default function ContestAnalytics() {
 
                           <td className="px-3.5 py-2.5 text-center">
                             <div className="flex items-center justify-center gap-1">
-                              {st.exactProblems?.map((prob) => (
+                              {st.exactProblems?.map((prob: any) => (
                                 <span
                                   key={prob.orderNum}
                                   title={`${prob.title} (${prob.difficulty}): ${
@@ -742,7 +912,6 @@ export default function ContestAnalytics() {
       {selectedStudentId && (
         <StudentContestHistoryModal
           studentId={selectedStudentId}
-          isOpen={Boolean(selectedStudentId)}
           onClose={() => setSelectedStudentId(null)}
         />
       )}
