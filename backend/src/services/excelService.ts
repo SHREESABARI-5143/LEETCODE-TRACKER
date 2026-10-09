@@ -68,7 +68,7 @@ function parseExcelFile(filePath, defaultYear = 1, defaultPlacementStatus = 'Pla
        const row = rowData[i] || [];
        const rowStr = row.slice(0, 5).map(c => String(c)).join(' ');
        
-       const proctorMatch = rowStr.match(/Proctor:\s*([^(]+)/i);
+       const proctorMatch = rowStr.match(/(?:Proctor|Staff|Faculty|Mentor|Guide|Incharge|Advisor|Tutor)\s*(?:Name|In-?charge)?\s*[:\-]\s*([^(]+)/i);
        if (proctorMatch) {
          proctorName = proctorMatch[1].trim();
        }
@@ -77,6 +77,11 @@ function parseExcelFile(filePath, defaultYear = 1, defaultPlacementStatus = 'Pla
          headerRowIndex = i;
          break;
        }
+    }
+
+    // Fallback: If no proctorName found in top title rows, check if sheetName is a proctor name (non-generic)
+    if (!proctorName && sheetName && !/^(sheet|student|roster|table|data|year|export|page|list|default)/i.test(sheetName.trim())) {
+      proctorName = sheetName.trim();
     }
 
     let rowsToProcess = [];
@@ -103,7 +108,7 @@ function parseExcelFile(filePath, defaultYear = 1, defaultPlacementStatus = 'Pla
     if (!usernameKey && nonSNoHeaders.length >= 3) usernameKey = nonSNoHeaders[2];
     if (!profileUrlKey && nonSNoHeaders.length >= 4) profileUrlKey = nonSNoHeaders[3];
 
-    let proctorKey = headers.find(h => !isSNoHeader(h) && /proctor|mentor|faculty/i.test(h.trim()));
+    let proctorKey = headers.find(h => !isSNoHeader(h) && /proctor|mentor|faculty|staff|guide|incharge|in-charge|advisor|tutor/i.test(h.trim()));
 
     if (!rollKey || !nameKey) {
       errorReport.push({ row: 0, message: `Could not detect required columns in sheet ${sheetName}` });
@@ -295,6 +300,7 @@ function generateSampleTemplateExcel() {
       'Student Name': 'Sample Student A',
       'Year of Study': 1,
       'Placement Status': 'Placement',
+      'Proctor Name': 'Dr. S. Ramesh',
       'LeetCode Username': 'tourist',
       'LeetCode Profile URL': 'https://leetcode.com/u/tourist/'
     },
@@ -303,6 +309,7 @@ function generateSampleTemplateExcel() {
       'Student Name': 'Sample Student B',
       'Year of Study': 1,
       'Placement Status': 'Placement',
+      'Proctor Name': 'Ms. P. Devika',
       'LeetCode Username': 'neal_wu',
       'LeetCode Profile URL': 'https://leetcode.com/u/neal_wu/'
     }

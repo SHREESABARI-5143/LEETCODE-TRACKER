@@ -2,34 +2,42 @@ export function normalizeProctorName(rawName: string | null | undefined): string
   if (!rawName) return '';
   
   // 1. Lowercase
-  let name = rawName.toLowerCase();
+  let name = rawName.toLowerCase().trim();
   
-  // 2. Strip titles
-  // Matches "mr.", "mr ", "mrs.", "mrs ", "ms.", "ms ", "dr.", "dr ", "prof.", "prof "
-  name = name.replace(/\b(mrs|mr|ms|prof|dr)\.?\s*/g, '');
+  // 2. Strip titles (mr, mrs, ms, dr, prof, sri, smt)
+  name = name.replace(/\b(mrs|mr|ms|prof|dr|sri|smt)\.?\s*/g, '');
   
-  // 3. Strip trailing designation/department like ", AP/CSE" or " - AsP/ECE"
-  // Match a comma or dash, followed by optional spaces, then AP, AsP, etc.
-  name = name.replace(/[,|-]\s*(ap|asp|prof|hod)\b.*?$/g, '');
-  name = name.replace(/\b(ap|asp)\s*\/\s*[a-z]+\b/g, '');
+  // 3. Strip designations and departments (e.g. ", AP/CSE", "- AsP/ECE", "(HOD)")
+  name = name.replace(/[,|\-]\s*(ap|asp|prof|hod|faculty|dept|cse|ece|eee|mech|it|civil)\b.*?$/g, '');
+  name = name.replace(/\b(ap|asp|prof|hod)\s*\/\s*[a-z]+\b/g, '');
+  name = name.replace(/\([^)]*\)/g, '');
   
-  // 4. Remove all punctuation and spaces
+  // 4. Remove punctuation and spaces for normalized compare string
   name = name.replace(/[^a-z0-9]/g, '');
   
   return name;
 }
 
+export function extractProctorTokens(rawName: string | null | undefined): string[] {
+  if (!rawName) return [];
+  let name = rawName.toLowerCase().trim();
+  name = name.replace(/\b(mrs|mr|ms|prof|dr|sri|smt)\.?\s*/g, '');
+  name = name.replace(/[^a-z0-9\s]/g, ' ');
+  return name.split(/\s+/).filter(t => t.length > 1);
+}
+
 export function fuzzyMatchProctor(normalizedInput: string, candidateAliases: string[]): boolean {
   if (!normalizedInput || candidateAliases.length === 0) return false;
   
-  // Exact match
+  // 1. Exact match
   if (candidateAliases.includes(normalizedInput)) return true;
   
-  // Simple Jaro-Winkler or Levenshtein can be implemented here.
-  // For now, let's do a basic includes or high overlap
+  // 2. Substring & length check
   for (const alias of candidateAliases) {
+    if (!alias) continue;
+    if (alias === normalizedInput) return true;
     if (alias.includes(normalizedInput) || normalizedInput.includes(alias)) {
-      if (alias.length > 5 && normalizedInput.length > 5) {
+      if (alias.length >= 4 && normalizedInput.length >= 4) {
         return true;
       }
     }
@@ -37,3 +45,4 @@ export function fuzzyMatchProctor(normalizedInput: string, candidateAliases: str
   
   return false;
 }
+

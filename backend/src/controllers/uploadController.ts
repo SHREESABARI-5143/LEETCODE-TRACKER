@@ -1,4 +1,5 @@
 const fs = require('fs');
+const bcrypt = require('bcrypt');
 const pool = require('../config/db');
 const excelService = require('../services/excelService');
 
@@ -52,7 +53,6 @@ async function uploadStudents(req, res, next) {
       }
     }
 
-    // Don't delete the file, rename it so we can read it again? Wait, preview doesn't need to save the file. We just send the parsed data to frontend and they post it back!
     try {
       if (fs.existsSync(filePath)) fs.unlinkSync(filePath);
     } catch (e) {}
@@ -77,10 +77,8 @@ async function uploadStudents(req, res, next) {
 }
 
 async function commitUpload(req, res, next) {
-  const { fileName, defaultYear, mapped, unmatched, errors } = req.body;
+  const { fileName, defaultYear, mapped, unmatched, errors, autoCreateProctors } = req.body;
   const targetDeptId = req.body.targetDeptId || req.user?.department_id || 1;
-  // mapped contains students with resolved proctor_id
-  // unmatched contains students with manually resolved proctor_id from UI
 
   let successfulCount = 0;
   let failedCount = (errors || []).length;
@@ -96,8 +94,71 @@ async function commitUpload(req, res, next) {
     await conn.beginTransaction();
     const uploadedBy = req.user?.id || null;
 
+    // Cache created proctors in transaction to avoid duplicate creations
+    const createdProctors = new Map();
+
     for (const student of allStudents) {
       try {
+        let finalProctorId = student.proctor_id && student.proctor_id !== 'AUTO_CREATE' ? Number(student.proctor_id) : null;
+
+        // Auto-create proctor if raw_proctor_name is present and no proctor_id assigned, or autoCreateProctors is true
+        if (!finalProctorId && student.raw_proctor_name) {
+          const rawNameClean = String(student.raw_proctor_name).trim();
+          const normName = normalizeProctorName(rawNameClean);
+
+          if (normName) {
+            if (createdProctors.has(normName)) {
+              finalProctorId = createdProctors.get(normName);
+            } else {
+              // Check if proctor already exists by normalized name or alias
+              const [existingProctors] = await conn.query(
+                `SELECT p.id FROM proctors p
+                 LEFT JOIN proctor_aliases pa ON pa.proctor_id = p.id
+                 WHERE (p.normalized_name = ? OR pa.alias_normalized = ?) AND p.is_active = 1`,
+                [normName, normName]
+              );
+
+              if (existingProctors.length > 0) {
+                finalProctorId = existingProctors[0].id;
+              } else if (autoCreateProctors || student.proctor_id === 'AUTO_CREATE' || true) {
+                // Auto create missing proctor
+                let emailName = normName || 'proctor';
+                let email = `${emailName}@svec.edu.in`;
+                let attempt = 0;
+                while (true) {
+                  const [chk] = await conn.query('SELECT id FROM users WHERE email = ?', [email]);
+                  if (chk.length === 0) break;
+                  attempt++;
+                  email = `${emailName}${attempt}@svec.edu.in`;
+                }
+
+                const defaultPassHash = await bcrypt.hash('Proctor@123', 10);
+                const [insertUser] = await conn.query(
+                  `INSERT INTO users (name, email, password_hash, role, is_active, created_at) VALUES (?, ?, ?, 'PROCTOR', TRUE, NOW())`,
+                  [rawNameClean, email, defaultPassHash]
+                );
+                const userId = insertUser.insertId;
+
+                const [insertProctor] = await conn.query(
+                  `INSERT INTO proctors (user_id, full_name, normalized_name, designation, department, is_active, created_at)
+                   VALUES (?, ?, ?, 'Faculty Proctor', 'CSE', TRUE, NOW())`,
+                  [userId, rawNameClean, normName]
+                );
+                finalProctorId = insertProctor.insertId;
+
+                await conn.query(
+                  `INSERT IGNORE INTO proctor_aliases (proctor_id, alias_normalized) VALUES (?, ?)`,
+                  [finalProctorId, normName]
+                );
+              }
+
+              if (finalProctorId) {
+                createdProctors.set(normName, finalProctorId);
+              }
+            }
+          }
+        }
+
         const [insertResult] = await conn.query(
           `INSERT INTO students 
             (roll_number, name, year_of_study, placement_status, leetcode_username, profile_link, department_id, sync_status, proctor_id, created_at)
@@ -110,7 +171,7 @@ async function commitUpload(req, res, next) {
             profile_link = VALUES(profile_link),
             proctor_id = COALESCE(VALUES(proctor_id), proctor_id),
             department_id = COALESCE(VALUES(department_id), department_id)`,
-          [student.roll_number, student.name, student.year_of_study, student.placement_status, student.leetcode_username, student.profile_link, targetDeptId, student.sync_status, student.proctor_id || null]
+          [student.roll_number, student.name, student.year_of_study, student.placement_status, student.leetcode_username, student.profile_link, targetDeptId, student.sync_status, finalProctorId]
         );
 
         const studentId = insertResult.insertId || (await conn.query('SELECT id FROM students WHERE roll_number = ?', [student.roll_number]))[0][0]?.id;
@@ -124,13 +185,14 @@ async function commitUpload(req, res, next) {
         }
 
         // If this came from unmatched and they assigned a proctor, save the alias
-        if (student.raw_proctor_name && student.proctor_id) {
+        if (student.raw_proctor_name && finalProctorId) {
             const norm = normalizeProctorName(student.raw_proctor_name);
-            await conn.query(`INSERT IGNORE INTO proctor_aliases (proctor_id, alias_normalized) VALUES (?, ?)`, [student.proctor_id, norm]);
+            await conn.query(`INSERT IGNORE INTO proctor_aliases (proctor_id, alias_normalized) VALUES (?, ?)`, [finalProctorId, norm]);
         }
 
         successfulCount++;
       } catch (stErr) {
+        console.error('Error committing student row:', stErr);
         failedCount++;
       }
     }

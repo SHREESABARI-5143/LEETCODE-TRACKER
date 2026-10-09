@@ -45,9 +45,9 @@ interface StudentCounts {
 
 function downloadTemplate(year: number) {
   const ws = XLSX.utils.aoa_to_sheet([
-    ['Roll Number', 'Student Name', 'Year of Study', 'Placement Status', 'LeetCode Username', 'LeetCode Profile URL'],
-    [`2${(26 - year).toString().padStart(2, '0')}CS001`, 'Sample Student A', String(year), 'Placement', 'tourist', 'https://leetcode.com/u/tourist/'],
-    [`2${(26 - year).toString().padStart(2, '0')}CS002`, 'Sample Student B', String(year), 'Placement', 'neal_wu', 'https://leetcode.com/u/neal_wu/'],
+    ['Roll Number', 'Student Name', 'Year of Study', 'Placement Status', 'Proctor Name', 'LeetCode Username', 'LeetCode Profile URL'],
+    [`2${(26 - year).toString().padStart(2, '0')}CS001`, 'Sample Student A', String(year), 'Placement', 'Dr. S. Ramesh', 'tourist', 'https://leetcode.com/u/tourist/'],
+    [`2${(26 - year).toString().padStart(2, '0')}CS002`, 'Sample Student B', String(year), 'Placement', 'Ms. P. Devika', 'neal_wu', 'https://leetcode.com/u/neal_wu/'],
   ]);
   const wb = XLSX.utils.book_new();
   XLSX.utils.book_append_sheet(wb, ws, 'Students');
@@ -139,15 +139,16 @@ function YearImportPanel({ year, counts, onCountsRefresh }: { year: number; coun
     }
   }
 
-  async function handleCommit() {
-    setStatus(s => ({ ...s, stage: 'importing', message: 'Committing to database...' }));
+  async function handleCommit(autoCreateMissing = false) {
+    setStatus(s => ({ ...s, stage: 'importing', message: 'Committing to database & assigning proctors...' }));
     try {
       const payload = {
         fileName: status.fileName,
         defaultYear: year,
         mapped: status.mapped,
         unmatched: status.unmatched,
-        errors: status.errors
+        errors: status.errors,
+        autoCreateProctors: autoCreateMissing || true
       };
       const res = await uploadApi.commitUpload(payload);
       const json = res.data;
@@ -175,14 +176,19 @@ function YearImportPanel({ year, counts, onCountsRefresh }: { year: number; coun
     }
   }
 
-  function updateUnmatchedProctor(index: number, proctorId: number) {
-    if (!status.unmatched || !status.proctors) return;
-    const newUnmatched = [...status.unmatched];
-    const p = status.proctors.find((x: any) => x.id === proctorId);
-    newUnmatched[index] = { ...newUnmatched[index], proctor_id: p?.id || null };
+  function autoAssignAllMissing() {
+    if (!status.unmatched) return;
+    const newUnmatched = status.unmatched.map(u => ({ ...u, proctor_id: 'AUTO_CREATE' }));
     setStatus(s => ({ ...s, unmatched: newUnmatched }));
   }
 
+  function updateUnmatchedProctor(index: number, proctorId: number | string) {
+    if (!status.unmatched) return;
+    const newUnmatched = [...status.unmatched];
+    const p = status.proctors?.find((x: any) => x.id === Number(proctorId));
+    newUnmatched[index] = { ...newUnmatched[index], proctor_id: proctorId === 'AUTO_CREATE' ? 'AUTO_CREATE' : p?.id || null };
+    setStatus(s => ({ ...s, unmatched: newUnmatched }));
+  }
 
   async function handleDelete(studentId: string) {
     if (!confirm('Delete this student? This cannot be undone.')) return;
@@ -238,7 +244,7 @@ function YearImportPanel({ year, counts, onCountsRefresh }: { year: number; coun
             <div className="flex gap-2 flex-wrap">
               <label className="btn btn-secondary btn-sm flex items-center gap-1.5 cursor-pointer">
                 <FileSpreadsheet size={14} />
-                {selectedFile ? selectedFile.name.slice(0, 30) + (selectedFile.name.length > 30 ? 'â€¦' : '') : 'Choose File'}
+                {selectedFile ? selectedFile.name.slice(0, 30) + (selectedFile.name.length > 30 ? '…' : '') : 'Choose File'}
                 <input ref={fileRef} type="file" accept=".xlsx,.xls,.csv" onChange={handleFileChange} className="hidden" />
               </label>
               <button
@@ -291,36 +297,50 @@ function YearImportPanel({ year, counts, onCountsRefresh }: { year: number; coun
         )}
         {status.stage === 'review' && (
           <div className="mt-4 p-4 rounded-xl" style={{ border: '1px solid #E5E7EB', background: '#FFFFFF' }}>
-            <h4 className="font-bold text-gray-800 mb-2">Review Proctors</h4>
-            <p className="text-sm text-gray-600 mb-4">
-              {status.unmatched?.length} students have unmatched proctors. Please select the correct proctor for them below.
-            </p>
+            <div className="flex items-center justify-between mb-3">
+              <div>
+                <h4 className="font-bold text-gray-800">Proctor Assignment Review</h4>
+                <p className="text-sm text-gray-600">
+                  {status.mapped?.length || 0} students auto-matched to existing proctors. {status.unmatched?.length || 0} students have new/unmatched proctor names in Excel.
+                </p>
+              </div>
+              {status.unmatched && status.unmatched.length > 0 && (
+                <button
+                  onClick={autoAssignAllMissing}
+                  className="btn btn-sm btn-outline flex items-center gap-1.5 text-xs text-indigo-600 border-indigo-200 hover:bg-indigo-50"
+                >
+                  ✨ Auto-Create All Missing Proctors
+                </button>
+              )}
+            </div>
+
             {status.unmatched && status.unmatched.length > 0 ? (
-              <div className="overflow-x-auto mb-4 border rounded">
+              <div className="overflow-x-auto mb-4 border rounded-lg">
                 <table className="w-full text-sm text-left">
                   <thead className="bg-gray-50 border-b">
                     <tr>
                       <th className="px-3 py-2">Roll No</th>
                       <th className="px-3 py-2">Name</th>
-                      <th className="px-3 py-2 text-red-600">Unmatched Name (Excel)</th>
-                      <th className="px-3 py-2">Select Correct Proctor</th>
+                      <th className="px-3 py-2 text-indigo-700">Excel Proctor Name</th>
+                      <th className="px-3 py-2">Targeted Proctor Action</th>
                     </tr>
                   </thead>
                   <tbody>
                     {status.unmatched.map((u, i) => (
                       <tr key={i} className="border-b">
                         <td className="px-3 py-2 font-mono">{u.roll_number}</td>
-                        <td className="px-3 py-2">{u.name}</td>
-                        <td className="px-3 py-2 text-red-600 font-medium">{u.raw_proctor_name || 'N/A'}</td>
+                        <td className="px-3 py-2 font-medium">{u.name}</td>
+                        <td className="px-3 py-2 text-indigo-700 font-semibold">{u.raw_proctor_name || 'N/A'}</td>
                         <td className="px-3 py-2">
                           <select 
-                            className="select select-bordered select-sm w-full max-w-xs" 
-                            value={u.proctor_id || ''}
-                            onChange={(e) => updateUnmatchedProctor(i, Number(e.target.value))}
+                            className="select select-bordered select-sm w-full max-w-xs text-xs" 
+                            value={u.proctor_id || 'AUTO_CREATE'}
+                            onChange={(e) => updateUnmatchedProctor(i, e.target.value)}
                           >
-                            <option value="">-- Select Proctor --</option>
+                            <option value="AUTO_CREATE">✨ Auto-Create Proctor ("{u.raw_proctor_name || 'Faculty'}")</option>
+                            <option value="">-- Unassigned --</option>
                             {status.proctors?.map((p: any) => (
-                              <option key={p.id} value={p.id}>{p.full_name} ({p.department})</option>
+                              <option key={p.id} value={p.id}>Link to: {p.full_name} ({p.department})</option>
                             ))}
                           </select>
                         </td>
@@ -338,11 +358,10 @@ function YearImportPanel({ year, counts, onCountsRefresh }: { year: number; coun
                 Cancel
               </button>
               <button 
-                onClick={handleCommit} 
-                className="btn btn-primary btn-sm"
-                disabled={status.unmatched?.some(u => !u.proctor_id)}
+                onClick={() => handleCommit(true)} 
+                className="btn btn-primary btn-sm flex items-center gap-1.5"
               >
-                Commit Upload
+                <CheckCircle size={14} /> Commit & Assign Proctors
               </button>
             </div>
           </div>
