@@ -25,10 +25,6 @@ module.exports = async function dashboardReport(req, res, next) {
       SELECT s.id, s.name, s.roll_number AS roll, s.year_of_study AS year, s.section,
         s.sync_status AS sync, s.department_id AS dept, d.code, d.name AS department,
         s.proctor_id AS pid, p.full_name AS proctor, l.total_solved AS total,
-        l.easy_solved AS easy, l.medium_solved AS medium, l.hard_solved AS hard,
-        l.contest_rating::float AS rating,
-        (SELECT count(*)::int FROM student_contest_ranks c
-          WHERE c.student_id=s.id AND c.contest_rank IS NOT NULL) AS contests,
         CASE WHEN l.baseline_cycle = ? AND s.sync_status='Success' THEN l.daily_solved END AS daily,
         (SELECT json_object_agg(to_char(r.snapshot_date,'YYYY-MM-DD'),r.total_solved)
           FROM ranking_snapshots r WHERE r.student_id=s.id

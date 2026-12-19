@@ -7,8 +7,8 @@ import {
   ChevronRight,
   Users,
   Activity,
-  Code2,
-  Database,
+  GraduationCap,
+  UserMinus,
   Target,
   Building2,
 } from "lucide-react";
@@ -29,8 +29,6 @@ import {
   shift,
   groups,
   summary,
-  sum,
-  pct,
   type Report,
   type Row,
 } from "./reportData";
@@ -83,11 +81,7 @@ const studentInfo = (r: Row) => ({
   Proctor: r.proctor || "Unassigned",
   "New solves": r.gain,
   "Lifetime solves": r.total,
-  Easy: r.easy,
-  Medium: r.medium,
-  Hard: r.hard,
-  Contests: r.contests,
-  Rating: r.rating,
+  "Active days": r.values.filter((n) => Number(n) > 0).length,
   Sync: r.sync,
   History: r.complete ? "Complete" : "Partial or missing",
 });
@@ -154,8 +148,8 @@ function Dashboard({ data, role }: { data: Report; role: string }) {
     return {
       day: day.slice(5),
       date: day,
-      Solves: known.length
-        ? known.reduce((n, r) => n + Number(r.values[i]), 0)
+      Active: known.length
+        ? known.filter((r) => Number(r.values[i]) > 0).length
         : null,
       Observed: known.length,
     };
@@ -199,12 +193,12 @@ function Dashboard({ data, role }: { data: Report; role: string }) {
   const checks: Record<string, (r: Row) => boolean> = {
     All: () => true,
     Active: (r) => Number(r.gain) > 0,
-    "No progress": (r) => r.complete && r.gain === 0,
+    "Unknown activity": (r) => !r.complete && !r.gain,
+    Inactive: (r) => r.complete && r.gain === 0,
     "Missing days": (r) => !r.complete,
     "Zero lifetime": (r) => r.total === 0 && r.sync === "Success",
     Failed: (r) => r.sync === "Failed",
     Pending: (r) => r.sync === "Pending",
-    "Contest entrants": (r) => r.contests > 0,
   };
   const list = rows
     .filter(
@@ -278,44 +272,19 @@ function Dashboard({ data, role }: { data: Report; role: string }) {
     [
       Building2,
       "Departments",
-      dept
-        ? 1
-        : global
-          ? departments.length
-          : new Set(rows.map((r) => r.dept)).size,
-      groups(rows, "pid").filter((g) => g.id !== "none").length +
-        " assigned proctors",
-    ],
-    [Users, "Enrolled", rows.length, "Selected roster"],
-    [
-      Activity,
-      "Active students",
-      totals.Active,
-      totals.Participation + " participation",
+      new Set(rows.map((r) => r.dept).filter(Boolean)).size,
+      "Represented in selection",
     ],
     [
-      Code2,
-      "New solves",
-      totals["New solves"],
-      totals.Growth === "—"
-        ? "Observed in period"
-        : totals.Growth + " vs prior period",
+      GraduationCap,
+      "Proctors",
+      new Set(rows.map((r) => r.pid).filter(Boolean)).size,
+      "With assigned students",
     ],
-    [
-      Target,
-      "Lifetime solves",
-      totals["Lifetime solves"],
-      fmt(totals["Avg synced"]) + " avg · synced",
-    ],
-    [
-      Database,
-      "Sync success",
-      totals["Sync success"],
-      rows.filter(checks.Failed).length +
-        " failed · " +
-        rows.filter(checks.Pending).length +
-        " pending",
-    ],
+    [Users, "Total students", rows.length, "Selected roster"],
+    [Activity, "Active students", totals.Active, "At least one new solve"],
+    [UserMinus, "Inactive students", totals.Inactive, "No new solves"],
+    [Target, "Participation rate", totals.Participation, "Active ÷ enrolled"],
   ] as const;
   return (
     <div className="rpt">
@@ -482,8 +451,8 @@ function Dashboard({ data, role }: { data: Report; role: string }) {
           <div className="plots">
             <section className="box">
               <header>
-                <h2>Daily progress</h2>
-                <p>New solves · {days.length} days</p>
+                <h2>Daily participation</h2>
+                <p>Active students · {days.length} days</p>
               </header>
               <ResponsiveContainer width="100%" height={198}>
                 <AreaChart data={trend} margin={{ right: 16, top: 14 }}>
@@ -502,7 +471,7 @@ function Dashboard({ data, role }: { data: Report; role: string }) {
                   <YAxis allowDecimals={false} width={46} />
                   <Tooltip />
                   <Area
-                    dataKey="Solves"
+                    dataKey="Active"
                     stroke="#bd790c"
                     strokeWidth={3}
                     fill="url(#amberFill)"
@@ -518,21 +487,21 @@ function Dashboard({ data, role }: { data: Report; role: string }) {
                     title={
                       t.date +
                       " · " +
-                      fmt(t.Solves) +
-                      " solves · " +
+                      fmt(t.Active) +
+                      " active · " +
                       t.Observed +
                       " observed"
                     }
                     style={{
                       background:
-                        t.Solves == null
+                        t.Active == null
                           ? "#e2e8f0"
                           : "rgba(13,148,136," +
                             (0.12 +
-                              (0.88 * t.Solves) /
+                              (0.88 * t.Active) /
                                 Math.max(
                                   1,
-                                  ...trend.map((v) => v.Solves || 0),
+                                  ...trend.map((v) => v.Active || 0),
                                 )) +
                             ")",
                     }}
@@ -540,40 +509,44 @@ function Dashboard({ data, role }: { data: Report; role: string }) {
                 ))}
               </div>
               <p>
-                Active = at least one new solve. {totals["Incomplete history"]}{" "}
-                students have missing days. Grey indicates no usable data.
+                Active = at least one new solve.{" "}
+                {rows.filter(checks["Missing days"]).length} students have
+                missing days. Grey indicates no usable data.
               </p>
             </section>
             <section className="box">
-              <h2>
-                Difficulty mix <span>Lifetime</span>
-              </h2>
-              {(["easy", "medium", "hard"] as const).map((key, i) => (
-                <div className="mix" key={key}>
-                  <header>
-                    {key}
-                    <b>{fmt(sum(rows, key))}</b>
-                  </header>
-                  <div>
-                    <i
-                      style={{
-                        width: pct(sum(rows, key), totals["Lifetime solves"]),
-                        background: ["#108876", "#d59826", "#d25b61"][i],
-                      }}
-                    />
-                  </div>
-                </div>
-              ))}
-              <header>
-                <div>
-                  <p>Contest entrants</p>
-                  <h2>{totals["Contest entrants"]}</h2>
-                </div>
-                <div>
-                  <p>Average rating</p>
-                  <h2>{fmt(totals["Avg rating"])}</h2>
-                </div>
-              </header>
+              <h2>Students requiring attention</h2>
+              <p>Select a group to review the students below.</p>
+              <div className="follow">
+                {["Inactive", "Unknown activity", "Failed", "Pending"].map(
+                  (key, i) => {
+                    const count = rows.filter(checks[key]).length;
+                    return (
+                      <button
+                        key={key}
+                        disabled={!count}
+                        onClick={() => {
+                          clear();
+                          setFilter(key);
+                          document.getElementById("roster")?.scrollIntoView();
+                        }}
+                      >
+                        {
+                          [
+                            "Inactive",
+                            "Insufficient history",
+                            "Sync failed",
+                            "Sync pending",
+                          ][i]
+                        }
+                        <b>{count}</b>
+                        <ChevronRight />
+                      </button>
+                    );
+                  },
+                )}
+              </div>
+              <p>Sync issues may overlap with activity groups.</p>
             </section>
           </div>
           <section className="box">
@@ -667,7 +640,7 @@ function Dashboard({ data, role }: { data: Report; role: string }) {
               </nav>
             </header>
             <p>
-              Highest gains first · No progress requires complete coverage ·{" "}
+              Highest gains first · Inactive requires complete coverage ·{" "}
               {filter} {search}
             </p>
             <div className="scroll">
@@ -699,9 +672,9 @@ function Dashboard({ data, role }: { data: Report; role: string }) {
             both. A dash indicates missing data or a zero baseline. Activity
             uses changes between consecutive UTC snapshots and today’s synced
             daily count. Missing days are excluded. Enrollment, assignments,
-            contest records, sync and lifetime statistics reflect current
-            records. Excel includes the scoped roster and a separate sheet for
-            matching students when narrowed.
+            sync and lifetime statistics reflect current records. Excel includes
+            the scoped roster and a separate sheet for matching students when
+            narrowed.
           </p>
         </>
       )}

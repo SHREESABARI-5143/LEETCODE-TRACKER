@@ -51,3 +51,16 @@ test("a falling snapshot count is excluded", () => {
   assert.deepEqual(corrected.values, [null, 3]);
   assert.equal(summary([corrected]).Growth, "—");
 });
+test("inactivity requires complete coverage", () => {
+  const inactive = activity({ ...sample, daily: 0 }, [today], today);
+  const missing = activity(
+    { ...sample, daily: null, history: null },
+    [today],
+    today,
+  );
+  const stats = summary([row, inactive, missing]);
+  assert.deepEqual(
+    [stats.Active, stats.Inactive, stats.Unknown, stats.Participation],
+    [1, 1, 1, "33.3%"],
+  );
+});

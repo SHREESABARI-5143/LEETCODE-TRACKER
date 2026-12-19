@@ -113,23 +113,38 @@
   font-variant-numeric: tabular-nums;
   overflow-wrap: anywhere;
 }
-.rpt article:nth-child(3) strong {
+.rpt article:nth-child(4) strong {
   color: #087b69;
 }
 .rpt .plots {
   grid-template-columns: 1.85fr 1fr;
 }
-.rpt .mix {
-  margin: 17px 0;
-  text-transform: capitalize;
+.rpt article:nth-child(5) strong {
+  color: #b43b49;
 }
-.rpt .mix > div,
-.rpt .mix i {
-  height: 8px;
-  background: #eef2f6;
-  display: block;
-  border-radius: 8px;
-  margin-top: 5px;
+.rpt .follow {
+  display: grid;
+  gap: 6px;
+  margin: 14px 0;
+}
+.rpt .follow button {
+  max-width: 100%;
+  border: none;
+  background: #f5f7fa;
+  text-align: left;
+}
+.rpt .follow button:disabled {
+  opacity: 0.65;
+  cursor: default;
+}
+.rpt .follow b {
+  margin-left: auto;
+  font-size: 16px;
+}
+@media print {
+  body:has(.rpt) .rpt .follow button {
+    display: flex !important;
+  }
 }
 .rpt .heat {
   display: flex;

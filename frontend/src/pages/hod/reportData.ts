@@ -11,11 +11,6 @@ export type Student = {
   proctor: string;
   sync: string;
   total: number | null;
-  easy: number;
-  medium: number;
-  hard: number;
-  rating: number | null;
-  contests: number;
   daily: number | null;
   history: Record<string, number> | null;
 };
@@ -67,10 +62,8 @@ export function activity(s: Student, days: string[], today: string) {
   };
 }
 export type Row = ReturnType<typeof activity>;
-export const sum = (
-  rows: Row[],
-  key: "easy" | "medium" | "hard" | "total" | "gain",
-) => rows.reduce((a, s) => a + (s[key] ?? 0), 0);
+export const sum = (rows: Row[], key: "total" | "gain") =>
+  rows.reduce((a, s) => a + (s[key] ?? 0), 0);
 export const pct = (n: number, d: number) =>
   d ? ((100 * n) / d).toFixed(1) + "%" : "—";
 export function summary(rows: Row[]) {
@@ -78,15 +71,17 @@ export function summary(rows: Row[]) {
   const active = rows.filter((s) => Number(s.gain) > 0).length;
   const comparable = rows.filter((r) => r.complete && r.previous != null);
   const prior = comparable.reduce((n, r) => n + Number(r.previous), 0);
-  const rated = rows.filter((s) => Number(s.rating) > 0);
+  const inactive = rows.filter((r) => r.complete && r.gain === 0).length;
   return {
     Students: rows.length,
     Active: active,
+    Inactive: inactive,
+    Unknown: rows.length - active - inactive,
     Participation: pct(active, rows.length),
     "New solves": rows.some((s) => s.gain != null) ? sum(rows, "gain") : null,
     Growth: prior ? pct(sum(comparable, "gain") - prior, prior) : "—",
     "Compared students": comparable.length,
-    "Lifetime solves": sum(rows, "total"),
+
     "Avg synced": synced.length
       ? Math.round(sum(synced, "total") / synced.length)
       : null,
@@ -94,13 +89,6 @@ export function summary(rows: Row[]) {
       rows.filter((s) => s.sync === "Success").length,
       rows.length,
     ),
-    "Contest entrants": rows.filter((s) => s.contests > 0).length,
-    "Avg rating": rated.length
-      ? Math.round(
-          rated.reduce((a, r) => a + Number(r.rating), 0) / rated.length,
-        )
-      : null,
-    "Incomplete history": rows.filter((r) => !r.complete).length,
   };
 }
 export function groups(rows: Row[], key: "dept" | "year" | "pid") {
