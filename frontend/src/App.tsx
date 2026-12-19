@@ -1,4 +1,4 @@
-import React, { useEffect } from 'react';
+import { useEffect } from 'react';
 import { BrowserRouter, Routes, Route, Navigate } from 'react-router-dom';
 import { Toaster } from 'react-hot-toast';
 import { useAuthStore } from './store/authStore';
@@ -39,7 +39,7 @@ import ImportStudents from './pages/shared/ImportStudents';
 function RoleRedirect() {
   const { user } = useAuthStore();
   if (!user) return <Navigate to="/login" replace />;
-  const routes: Record<string, string> = { admin: '/admin', hod: '/hod', proctor: '/proctor', student: '/student' };
+  const routes: Record<string, string> = { placement: '/hod/reports', admin: '/admin', hod: '/hod', proctor: '/proctor', student: '/student' };
   return <Navigate to={routes[user.role] || '/login'} replace />;
 }
 
@@ -75,6 +75,9 @@ export default function App() {
           </Route>
         </Route>
 
+        <Route element={<ProtectedRoute allowedRoles={["admin","hod","placement","proctor"]} />}>
+          <Route element={<AppShell />}><Route path="/hod/reports" element={<Reports />} /></Route>
+        </Route>
         {/* HOD */}
         <Route element={<ProtectedRoute allowedRoles={['hod', 'admin']} />}>
           <Route element={<AppShell />}>
@@ -85,7 +88,6 @@ export default function App() {
             <Route path="/hod/contests"            element={<ContestAnalytics />} />
             <Route path="/hod/contests/:contestSlug" element={<ContestDetail />} />
             <Route path="/hod/proctors"            element={<ProctorPerformance />} />
-            <Route path="/hod/reports"             element={<Reports />} />
             <Route path="/hod/import"              element={<ImportStudents />} />
             <Route path="/hod/student/:studentId"  element={<StudentProfile />} />
           </Route>

@@ -1,0 +1,309 @@
+.rpt {
+  color: #172a40;
+  font:
+    14px/1.5 Inter,
+    system-ui,
+    sans-serif;
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  gap: 18px;
+  max-width: 1800px;
+  margin: auto;
+  min-width: 0;
+}
+.rpt header,
+.rpt nav {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 8px;
+}
+.rpt header {
+  justify-content: space-between;
+}
+.rpt small {
+  color: #91600c;
+  letter-spacing: 1.6px;
+  font-weight: 750;
+}
+.rpt h1 {
+  font-size: 30px;
+  font-weight: 750;
+  letter-spacing: -1px;
+}
+.rpt h2 {
+  font-size: 18px;
+  font-weight: 700;
+  letter-spacing: -0.4px;
+}
+.rpt p,
+.rpt span {
+  font-size: 12px;
+  color: #576981;
+  letter-spacing: normal;
+  font-weight: 450;
+}
+.rpt button,
+.rpt input,
+.rpt select {
+  display: inline-flex;
+  align-items: center;
+  gap: 7px;
+  padding: 8px 11px;
+  border: 1px solid #dce3eb;
+  border-radius: 8px;
+  background: white;
+  color: #30445a;
+  font-size: 13px;
+  max-width: min(100%, 235px);
+  min-height: 37px;
+}
+.rpt button,
+.rpt select {
+  cursor: pointer;
+  font-weight: 600;
+}
+.rpt svg:not(.recharts-surface) {
+  width: 16px;
+  height: 16px;
+}
+.rpt button:hover,
+.rpt button[aria-pressed="true"] {
+  background: #18334d;
+  color: white;
+}
+.rpt button.gold {
+  background: #a5690a;
+  color: white;
+  border-color: transparent;
+}
+.rpt .box {
+  background: #fff;
+  border: 1px solid #e1e6ec;
+  border-radius: 15px;
+  padding: 20px;
+  box-shadow: 0 3px 9px #10203405;
+  min-width: 0;
+}
+.rpt .controls {
+  padding: 12px;
+}
+.rpt .metrics,
+.rpt .plots {
+  display: grid;
+  grid-template-columns: repeat(6, minmax(0, 1fr));
+  gap: 12px;
+}
+.rpt .metrics article {
+  padding: 16px;
+  color: #536479;
+  font-size: 13px;
+  font-weight: 600;
+}
+.rpt article svg {
+  float: right;
+  color: #a46910;
+}
+.rpt article strong {
+  display: block;
+  font-size: clamp(23px, 2vw, 32px);
+  color: #142d46;
+  letter-spacing: -1px;
+  margin: 6px 0;
+  font-variant-numeric: tabular-nums;
+  overflow-wrap: anywhere;
+}
+.rpt article:nth-child(3) strong {
+  color: #087b69;
+}
+.rpt .plots {
+  grid-template-columns: 1.85fr 1fr;
+}
+.rpt .mix {
+  margin: 17px 0;
+  text-transform: capitalize;
+}
+.rpt .mix > div,
+.rpt .mix i {
+  height: 8px;
+  background: #eef2f6;
+  display: block;
+  border-radius: 8px;
+  margin-top: 5px;
+}
+.rpt .heat {
+  display: flex;
+  gap: 2px;
+  margin: 10px 0;
+}
+.rpt .heat i {
+  flex: 1;
+  height: 11px;
+  border-radius: 3px;
+}
+.rpt .recharts-wrapper {
+  font-size: 11px;
+}
+.rpt .scroll {
+  overflow: auto;
+  margin-top: 15px;
+  max-height: 460px;
+}
+.rpt table {
+  width: 100%;
+  white-space: nowrap;
+  font-size: 13px;
+  font-variant-numeric: tabular-nums;
+}
+.rpt td,
+.rpt th {
+  text-align: right;
+  padding: 13px 10px;
+  border-bottom: 1px solid #edf1f5;
+  background: white;
+}
+.rpt td:first-child,
+.rpt th:first-child {
+  text-align: left;
+  position: sticky;
+  left: 0;
+  font-weight: 600;
+  z-index: 1;
+}
+.rpt th {
+  position: sticky;
+  top: 0;
+  background: #f4f7fa;
+  color: #54647a;
+  font-weight: 600;
+  font-size: 12px;
+  z-index: 2;
+}
+.rpt th:first-child {
+  z-index: 3;
+}
+.rpt tr:hover td {
+  background: #fffbf2;
+}
+.rpt td button {
+  border: 0;
+  padding: 0;
+  white-space: normal;
+  text-align: left;
+  min-height: 24px;
+}
+.rpt meter {
+  width: 56px;
+  vertical-align: middle;
+}
+.rpt .printOnly {
+  display: none;
+}
+@media (max-width: 1250px) {
+  .rpt .metrics {
+    grid-template-columns: repeat(3, minmax(0, 1fr));
+  }
+}
+@media (max-width: 850px) {
+  .rpt .plots {
+    grid-template-columns: 100%;
+  }
+  .rpt .metrics {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+  .rpt .box {
+    padding: 12px;
+  }
+  .rpt article svg {
+    display: none;
+  }
+  .rpt .scroll {
+    max-width: 100%;
+  }
+}
+@media print {
+  @page {
+    size: A4 landscape;
+    margin: 10mm;
+  }
+  body:has(.rpt) :is(aside, nav, button:not(td button)),
+  body:has(.rpt) header:not(.rpt header) {
+    display: none !important;
+  }
+  body:has(.rpt) *:has(.rpt) {
+    display: block !important;
+    overflow: visible !important;
+    margin: 0 !important;
+    padding: 0 !important;
+    height: auto !important;
+    width: 100% !important;
+  }
+  .rpt {
+    display: block;
+    print-color-adjust: exact;
+  }
+  .rpt .scroll {
+    max-height: none;
+    overflow: visible;
+  }
+  .rpt .printOnly {
+    display: table-row;
+  }
+  .rpt td,
+  .rpt th,
+  .rpt td button {
+    position: static;
+    font-size: 8px;
+    white-space: normal;
+    padding: 4px;
+    overflow-wrap: anywhere;
+  }
+  .rpt .metrics {
+    grid-template-columns: repeat(6, 1fr);
+  }
+  .rpt .box {
+    padding: 8px;
+    margin: 6px 0;
+  }
+  .rpt tr,
+  .rpt .plots {
+    break-inside: avoid;
+  }
+}
+@media screen and (max-width: 760px) {
+  body:has(.rpt) aside[style*="240px"] {
+    position: absolute !important;
+    box-shadow: 0 0 0 100vw #13263a66;
+  }
+  main:has(.rpt) {
+    padding: 16px !important;
+  }
+  .rpt .metrics article {
+    padding: 10px;
+    font-size: 12px;
+  }
+  .rpt .metrics strong {
+    font-size: 20px;
+  }
+  .rpt h1 {
+    font-size: 24px;
+  }
+  .rpt nav {
+    min-width: 0;
+  }
+  .rpt button,
+  .rpt select,
+  .rpt input {
+    font-size: 12px;
+    padding: 7px;
+  }
+  .rpt article p {
+    font-size: 11px;
+  }
+}
+.rpt .controls :is(select, button, input) {
+  padding-inline: 8px;
+}
+.rpt .controls nav {
+  gap: 3px;
+}

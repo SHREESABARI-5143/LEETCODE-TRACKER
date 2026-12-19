@@ -1,7 +1,5 @@
 import React from 'react';
-import { Sun, Moon, Bell } from 'lucide-react';
 import { useAuthStore } from '../../store/authStore';
-import { useUIStore } from '../../store/uiStore';
 import GlobalSyncButton from '../ui/GlobalSyncButton';
 
 interface Props { title?: string; subtitle?: string; actions?: React.ReactNode; }
@@ -9,7 +7,7 @@ interface Props { title?: string; subtitle?: string; actions?: React.ReactNode; 
 export default function Topbar({ title, subtitle, actions }: Props) {
   const { user } = useAuthStore();
 
-  const roleLabels: Record<string, string> = { admin: 'System Admin', hod: 'Head of Department', proctor: 'Faculty Proctor', student: 'Student' };
+  const roleLabels: Record<string, string> = { placement: 'Placement Officer', admin: 'System Admin', hod: 'Head of Department', proctor: 'Faculty Proctor', student: 'Student' };
 
   return (
     <header style={{ background: '#FFFFFF', borderBottom: '1px solid #E5E7EB', padding: '0 24px', height: 64, display: 'flex', alignItems: 'center', gap: 16, flexShrink: 0 }}>

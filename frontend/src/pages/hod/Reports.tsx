@@ -1,437 +1,710 @@
-import React, { useState, useEffect } from 'react';
-import { FileText, Download, TrendingUp, ChevronDown, RefreshCw } from 'lucide-react';
-import { reportsApi } from '../../api/client';
-import { useAuthStore } from '../../store/authStore';
-import { 
-  PieChart, Pie, Cell, 
-  BarChart, Bar, XAxis, YAxis, Tooltip as RechartsTooltip, Legend, ResponsiveContainer, 
-  LineChart, Line, CartesianGrid,
-  RadarChart, PolarGrid, PolarAngleAxis, PolarRadiusAxis, Radar
-} from 'recharts';
-
-const COLORS = {
-  easy: '#22c55e',
-  medium: '#f59e0b',
-  hard: '#ef4444',
-  active: '#22c55e',
-  pending: '#f59e0b',
-  failed: '#ef4444',
-  inactive: '#9ca3af',
-  primary: '#C58A22',
-  year1: '#3b82f6',
-  year2: '#8b5cf6',
-  year3: '#ec4899',
-  year4: '#14b8a6',
-};
-
-const EmptyChartState = ({ message }: { message: string }) => (
-  <div className="flex items-center justify-center h-full w-full bg-gray-50 rounded-lg text-gray-400 text-sm italic">
-    {message}
-  </div>
-);
-
-const CustomTooltip = ({ active, payload, label }: any) => {
-  if (active && payload && payload.length) {
-    return (
-      <div className="bg-white p-3 border border-gray-200 rounded-lg shadow-lg text-sm">
-        <p className="font-semibold text-gray-700 mb-1">{label}</p>
-        {payload.map((entry: any, index: number) => (
-          <div key={index} className="flex items-center gap-2">
-            <div className="w-3 h-3 rounded-full" style={{ backgroundColor: entry.color }} />
-            <span className="text-gray-600 capitalize">{entry.name}:</span>
-            <span className="font-bold text-gray-900">{entry.value}</span>
-          </div>
-        ))}
-      </div>
-    );
-  }
-  return null;
-};
+import { flushSync } from "react-dom";
+import { useUIStore } from "../../store/uiStore";
+import { useState, useEffect, useMemo } from "react";
+import {
+  Download,
+  Printer,
+  ChevronRight,
+  Users,
+  Activity,
+  Code2,
+  Database,
+  Target,
+  Building2,
+} from "lucide-react";
+import {
+  AreaChart,
+  Area,
+  ResponsiveContainer,
+  Tooltip,
+  XAxis,
+  YAxis,
+  CartesianGrid,
+} from "recharts";
+import { reportsApi } from "../../api/client";
+import { useAuthStore } from "../../store/authStore";
+import {
+  activity,
+  dates,
+  shift,
+  groups,
+  summary,
+  sum,
+  pct,
+  type Report,
+  type Row,
+} from "./reportData";
+import "./reports.css";
 
 export default function Reports() {
-  const { user } = useAuthStore();
-  const [reportType, setReportType] = useState<'daily'|'weekly'|'monthly'>('daily');
-  const [loading, setLoading] = useState<boolean>(true);
-  
-  const [overall, setOverall] = useState<any>(null);
-  const [yearWise, setYearWise] = useState<any[]>([]);
-  const [deptComparison, setDeptComparison] = useState<any[]>([]);
-
-  const today = new Date().toLocaleDateString('en-IN', { weekday:'long', day:'2-digit', month:'long', year:'numeric' });
-  const isAdminOrPlacement = user?.role === 'admin' || user?.role === 'placement';
-
-  const fetchReports = async () => {
-    setLoading(true);
-    try {
-      const promises = [reportsApi.getOverall(), reportsApi.getYearWise()];
-      if (isAdminOrPlacement) {
-        promises.push(reportsApi.getDepartmentComparison());
-      }
-      
-      const results = await Promise.all(promises);
-      
-      if (results[0].data) setOverall(results[0].data);
-      if (results[1].data) setYearWise(results[1].data);
-      if (isAdminOrPlacement && results[2]?.data) {
-        setDeptComparison(results[2].data);
-      }
-    } catch (err) {
-      console.error('Failed to load reports data:', err);
-    } finally {
-      setLoading(false);
-    }
-  };
-
+  const user = useAuthStore((s) => s.user);
+  const [data, set] = useState<Report>();
+  const [attempt, retry] = useState(0);
+  const [error, fail] = useState(false);
   useEffect(() => {
-    fetchReports();
-  }, [reportType]);
-
-  const [downloadingYear, setDownloadingYear] = useState<number | 'all' | null>(null);
-  const [showProctorDropdown, setShowProctorDropdown] = useState(false);
-
-  const handleDownloadProctorExcel = async (year: number | 'all') => {
-    setDownloadingYear(year);
-    setShowProctorDropdown(false);
-    try {
-      const yearParam = year === 'all' ? 'year=all' : `year=${year}`;
-      const res = await fetch(`/api/v1/analytics/proctors/export?${yearParam}`, {
-        headers: { Authorization: `Bearer ${useAuthStore.getState().token}` }
+    let live = true;
+    fail(false);
+    set(undefined);
+    reportsApi
+      .dashboard()
+      .then((r) => {
+        if (live) {
+          if (r.data?.students) set(r.data);
+          else fail(true);
+        }
+      })
+      .catch(() => {
+        if (live) fail(true);
       });
-      if (!res.ok) throw new Error('Download failed');
-      const blob = await res.blob();
-      const url = window.URL.createObjectURL(blob);
-      const link = document.createElement('a');
-      link.href = url;
-      link.download = year === 'all' ? 'Proctors_Report_All_Years.xlsx' : `Proctors_Report_Year_${year}.xlsx`;
-      document.body.appendChild(link);
-      link.click();
-      link.remove();
-      window.URL.revokeObjectURL(url);
-    } catch (err) {
-      console.error(err);
-      alert('Failed to download Year Proctors report.');
-    } finally {
-      setDownloadingYear(null);
-    }
-  };
-
-  const handleExport = () => {
-    const url = reportsApi.getExportUrl();
-    const link = document.createElement('a');
-    link.href = url;
-    link.setAttribute('download', `CodeTrack_Report_${new Date().toISOString().split('T')[0]}.xlsx`);
-    document.body.appendChild(link);
-    link.click();
-    link.remove();
-  };
-
-  if (loading) {
+    return () => {
+      live = false;
+    };
+  }, [attempt, user?.id, user?.role]);
+  if (error)
     return (
-      <div className="space-y-6 animate-pulse">
-        <div className="h-12 bg-gray-200 rounded w-1/3 mb-8"></div>
-        <div className="grid grid-cols-2 md:grid-cols-5 gap-4 mb-8">
-          {[1,2,3,4,5].map(i => <div key={i} className="h-24 bg-gray-200 rounded-xl"></div>)}
-        </div>
-        <div className="grid grid-cols-1 md:grid-cols-2 gap-6">
-          <div className="h-64 bg-gray-200 rounded-xl"></div>
-          <div className="h-64 bg-gray-200 rounded-xl"></div>
-          <div className="h-64 bg-gray-200 rounded-xl"></div>
-          <div className="h-64 bg-gray-200 rounded-xl"></div>
-        </div>
-      </div>
+      <button onClick={() => retry(attempt + 1)}>
+        Could not load reports. Try again
+      </button>
     );
+  return data ? (
+    <Dashboard data={data} role={user!.role} />
+  ) : (
+    <p role="status">Loading student reports…</p>
+  );
+}
+const fmt = (x: unknown) =>
+  typeof x === "number" ? x.toLocaleString("en-US") : String(x ?? "—");
+const studentInfo = (r: Row) => ({
+  Student: r.name,
+  Roll: r.roll,
+  Department: r.code,
+  Year: r.year,
+  Section: r.section,
+  Proctor: r.proctor || "Unassigned",
+  "New solves": r.gain,
+  "Lifetime solves": r.total,
+  Easy: r.easy,
+  Medium: r.medium,
+  Hard: r.hard,
+  Contests: r.contests,
+  Rating: r.rating,
+  Sync: r.sync,
+  History: r.complete ? "Complete" : "Partial or missing",
+});
+function Dashboard({ data, role }: { data: Report; role: string }) {
+  const { today, students, departments } = data;
+  const [printing, setPrinting] = useState(false);
+  useEffect(() => {
+    const mobile = window.matchMedia("(max-width: 760px)");
+    const collapse = () => {
+      if (mobile.matches) useUIStore.getState().setSidebar(true);
+    };
+    const before = () => flushSync(() => setPrinting(true));
+    const after = () => setPrinting(false);
+    collapse();
+    mobile.addEventListener("change", collapse);
+    window.addEventListener("beforeprint", before);
+    window.addEventListener("afterprint", after);
+    return () => {
+      mobile.removeEventListener("change", collapse);
+      window.removeEventListener("beforeprint", before);
+      window.removeEventListener("afterprint", after);
+    };
+  }, []);
+  const global = role === "admin" || role === "placement";
+  const [dept, setDepartment] = useState(""),
+    [year, setYear] = useState(""),
+    [pid, setProctor] = useState(""),
+    [section, setSection] = useState("");
+  const [start, setStart] = useState(shift(today, -6)),
+    [end, setEnd] = useState(today);
+  const [tab, setTab] = useState<"dept" | "year" | "pid">(
+    global ? "dept" : "year",
+  );
+  const [query, setQuery] = useState(""),
+    [search, setSearch] = useState(""),
+    [filter, setFilter] = useState("All"),
+    [limit, setLimit] = useState(15);
+  const [message, setMessage] = useState("");
+  const days = useMemo(() => dates(start, end), [start, end]);
+  const base = students.filter(
+    (r) => !dept || String(r.dept ?? "none") === dept,
+  );
+  const byYear = base.filter((r) => !year || String(r.year) === year);
+  const bySection = byYear.filter((r) => !section || r.section === section);
+  const proctors = new Map(
+    bySection.map((r) => [String(r.pid ?? "none"), r.proctor || "Unassigned"]),
+  );
+  const rows = useMemo(
+    () =>
+      students
+        .filter(
+          (r) =>
+            (!dept || String(r.dept ?? "none") === dept) &&
+            (!year || String(r.year) === year) &&
+            (!section || r.section === section) &&
+            (!pid || String(r.pid ?? "none") === pid),
+        )
+        .map((s) => activity(s, days, today)),
+    [students, dept, year, section, pid, days, today],
+  );
+  const totals = summary(rows);
+  const trend = days.map((day, i) => {
+    const known = rows.filter((r) => r.values[i] != null);
+    return {
+      day: day.slice(5),
+      date: day,
+      Solves: known.length
+        ? known.reduce((n, r) => n + Number(r.values[i]), 0)
+        : null,
+      Observed: known.length,
+    };
+  });
+  const grouped = groups(rows, tab).filter((g) =>
+    [
+      g.label,
+      tab === "dept" && departments.find((d) => String(d.id) === g.id)?.code,
+    ]
+      .join(" ")
+      .toLowerCase()
+      .includes(query.toLowerCase()),
+  );
+  function clear() {
+    setSearch("");
+    setQuery("");
+    setFilter("All");
+    setLimit(15);
   }
-
-  if (!overall) return <div className="text-gray-500">Failed to load dashboard.</div>;
-
-  const difficultyData = [
-    { name: 'Easy', value: overall.difficultyBreakdown?.easy || 0, color: COLORS.easy },
-    { name: 'Medium', value: overall.difficultyBreakdown?.medium || 0, color: COLORS.medium },
-    { name: 'Hard', value: overall.difficultyBreakdown?.hard || 0, color: COLORS.hard },
-  ].filter(d => d.value > 0);
-
-  const syncHealthData = [
-    { name: 'Success', count: overall.syncHealth?.Success || 0, color: COLORS.active },
-    { name: 'Pending', count: overall.syncHealth?.Pending || 0, color: COLORS.pending },
-    { name: 'Failed', count: overall.syncHealth?.Failed || 0, color: COLORS.failed },
-  ];
-
-  const trendData = overall.trendData || [];
-  const contestTrend = overall.contestTrend || [];
-
+  function chooseDept(x: string) {
+    setDepartment(x);
+    setYear("");
+    setSection("");
+    setProctor("");
+    clear();
+    setTab(x ? "year" : "dept");
+  }
+  function drill(id: string) {
+    clear();
+    if (tab === "dept") chooseDept(id);
+    else if (tab === "year") {
+      setYear(id);
+      setSection("");
+      setProctor("");
+      setTab("pid");
+    } else {
+      setProctor(id);
+      document.getElementById("roster")?.scrollIntoView();
+    }
+  }
+  const checks: Record<string, (r: Row) => boolean> = {
+    All: () => true,
+    Active: (r) => Number(r.gain) > 0,
+    "No progress": (r) => r.complete && r.gain === 0,
+    "Missing days": (r) => !r.complete,
+    "Zero lifetime": (r) => r.total === 0 && r.sync === "Success",
+    Failed: (r) => r.sync === "Failed",
+    Pending: (r) => r.sync === "Pending",
+    "Contest entrants": (r) => r.contests > 0,
+  };
+  const list = rows
+    .filter(
+      (r) =>
+        checks[filter](r) &&
+        [r.roll, r.name, r.proctor, r.code]
+          .join(" ")
+          .toLowerCase()
+          .includes(search.toLowerCase()),
+    )
+    .sort((a, b) => (b.gain ?? -1) - (a.gain ?? -1));
+  const scope = [
+    departments.find((d) => String(d.id) === dept)?.name ||
+      (dept
+        ? "Unassigned"
+        : global
+          ? "All departments"
+          : base[0]?.department || "My department"),
+    year && "Year " + year,
+    section && "Section " + section,
+    role === "proctor" ? "My students" : proctors.get(pid),
+  ]
+    .filter(Boolean)
+    .join(" · ");
+  async function excel(split = false, onlyMatches = false) {
+    try {
+      setMessage("");
+      const x = await import("xlsx"),
+        book = x.utils.book_new();
+      function add(name: string, records: object[]) {
+        if (!records.length) return;
+        const sheet = x.utils.json_to_sheet(records);
+        sheet["!cols"] = Object.keys(records[0]).map((k) => ({
+          wch: Math.max(k.length + 4, 22),
+        }));
+        sheet["!autofilter"] = { ref: sheet["!ref"]! };
+        x.utils.book_append_sheet(book, sheet, name);
+      }
+      if (onlyMatches) {
+        add(
+          "Students",
+          list.map((r) => ({ ...studentInfo(r), From: start, Through: end })),
+        );
+        x.writeFile(book, "Student-progress-" + end + ".xlsx");
+        return;
+      }
+      add("Overview", [{ Scope: scope, From: start, Through: end, ...totals }]);
+      add("Daily", trend);
+      for (const key of ["dept", "year", "pid"] as const)
+        add(
+          { dept: "Departments", year: "Years", pid: "Proctors" }[key],
+          groups(rows, key),
+        );
+      add("Students", rows.map(studentInfo));
+      if (list.length !== rows.length)
+        add("Selected students", list.map(studentInfo));
+      if (split)
+        for (const g of groups(rows, "pid"))
+          add(
+            "Proctor " + g.id,
+            rows
+              .filter((r) => String(r.pid ?? "none") === g.id)
+              .map(studentInfo),
+          );
+      x.writeFile(book, "CodeTrack-" + start + "-" + end + ".xlsx");
+    } catch {
+      setMessage("Excel export failed. Please retry.");
+    }
+  }
+  const metrics = [
+    [
+      Building2,
+      "Departments",
+      dept
+        ? 1
+        : global
+          ? departments.length
+          : new Set(rows.map((r) => r.dept)).size,
+      groups(rows, "pid").filter((g) => g.id !== "none").length +
+        " assigned proctors",
+    ],
+    [Users, "Enrolled", rows.length, "Selected roster"],
+    [
+      Activity,
+      "Active students",
+      totals.Active,
+      totals.Participation + " participation",
+    ],
+    [
+      Code2,
+      "New solves",
+      totals["New solves"],
+      totals.Growth === "—"
+        ? "Observed in period"
+        : totals.Growth + " vs prior period",
+    ],
+    [
+      Target,
+      "Lifetime solves",
+      totals["Lifetime solves"],
+      fmt(totals["Avg synced"]) + " avg · synced",
+    ],
+    [
+      Database,
+      "Sync success",
+      totals["Sync success"],
+      rows.filter(checks.Failed).length +
+        " failed · " +
+        rows.filter(checks.Pending).length +
+        " pending",
+    ],
+  ] as const;
   return (
-    <div className="space-y-8 animate-fade-in pb-12">
-      {/* Header */}
-      <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-4">
+    <div className="rpt">
+      <header>
         <div>
-          <h1 className="text-3xl font-bold tracking-tight flex items-center gap-2 text-gray-900">
-            <FileText size={24} color={COLORS.primary} /> Reports
-          </h1>
-          <p className="text-sm mt-1 text-gray-500">{today}</p>
+          <small>
+            CODETRACK &nbsp; / &nbsp;{" "}
+            {global ? "INSTITUTION" : role === "hod" ? "DEPARTMENT" : "PROCTOR"}
+          </small>
+          <h1>Reports &amp; analytics</h1>
+          <p>
+            {scope} · {start} to {end} UTC
+          </p>
         </div>
-        <div className="flex flex-wrap items-center gap-3">
-          <div className="flex rounded-lg overflow-hidden border border-gray-200 bg-white">
-            {(['daily','weekly','monthly'] as const).map(t => (
-              <button key={t} onClick={() => setReportType(t)}
-                className={`px-3 py-1.5 text-sm font-medium capitalize transition-all ${reportType === t ? 'bg-[#C58A22] text-white' : 'text-gray-500 hover:bg-gray-50'}`}>
-                {t}
-              </button>
+        <nav>
+          <button onClick={() => window.print()}>
+            <Printer />
+            Print / PDF
+          </button>
+          <button disabled={!rows.length} onClick={() => excel(true)}>
+            Proctor sheets
+          </button>
+          <button
+            className="gold"
+            disabled={!rows.length}
+            onClick={() => excel()}
+          >
+            <Download />
+            Export Excel
+          </button>
+        </nav>
+      </header>
+      {message && <p role="alert">{message}</p>}
+      <nav className="box controls">
+        {global && (
+          <select
+            aria-label="Department"
+            value={dept}
+            onChange={(e) => chooseDept(e.target.value)}
+          >
+            <option value="">All departments</option>
+            {departments.map((d) => (
+              <option key={d.id} value={d.id}>
+                {d.code} · {d.name}
+              </option>
+            ))}
+            {students.some((s) => !s.dept) && (
+              <option value="none">Unassigned</option>
+            )}
+          </select>
+        )}
+        <select
+          aria-label="Year"
+          value={year}
+          onChange={(e) => {
+            setYear(e.target.value);
+            setSection("");
+            setProctor("");
+            clear();
+          }}
+        >
+          <option value="">All years</option>
+          {[...new Set(base.map((r) => r.year))].sort().map((y) => (
+            <option key={y} value={y}>
+              Year {y}
+            </option>
+          ))}
+        </select>
+        <select
+          aria-label="Section"
+          value={section}
+          onChange={(e) => {
+            setSection(e.target.value);
+            setProctor("");
+            clear();
+          }}
+        >
+          <option value="">All sections</option>
+          {[...new Set(byYear.map((r) => r.section))].sort().map((s) => (
+            <option key={s} value={s}>
+              Section {s}
+            </option>
+          ))}
+        </select>
+        {role !== "proctor" && (
+          <select
+            aria-label="Proctor"
+            value={pid}
+            onChange={(e) => {
+              setProctor(e.target.value);
+              clear();
+            }}
+          >
+            <option value="">All proctors</option>
+            {[...proctors].map(([id, name]) => (
+              <option key={id} value={id}>
+                {name}
+              </option>
+            ))}
+          </select>
+        )}
+        <nav>
+          {[1, 7, 15, 30].map((n) => (
+            <button
+              key={n}
+              aria-pressed={days.length === n && end === today}
+              onClick={() => {
+                setStart(shift(today, 1 - n));
+                setEnd(today);
+              }}
+            >
+              {n === 1 ? "Today" : n + "D"}
+            </button>
+          ))}
+        </nav>
+        <input
+          type="date"
+          aria-label="From"
+          min={shift(today, -89)}
+          max={end}
+          value={start}
+          onChange={(e) => {
+            if (e.target.value && e.target.validity.valid)
+              setStart(e.target.value);
+          }}
+        />{" "}
+        –{" "}
+        <input
+          type="date"
+          aria-label="Through"
+          min={start}
+          max={today}
+          value={end}
+          onChange={(e) => {
+            if (e.target.value && e.target.validity.valid)
+              setEnd(e.target.value);
+          }}
+        />
+        <button
+          onClick={() => {
+            chooseDept("");
+            if (!global) setTab("year");
+            setStart(shift(today, -6));
+            setEnd(today);
+          }}
+        >
+          Reset
+        </button>
+      </nav>
+      {!rows.length ? (
+        <section className="box">No students in this selection.</section>
+      ) : (
+        <>
+          <div className="metrics">
+            {metrics.map(([Icon, label, value, note]) => (
+              <article className="box" key={label}>
+                <Icon />
+                {label}
+                <strong>{fmt(value)}</strong>
+                <p>{note}</p>
+              </article>
             ))}
           </div>
-
-          {/* Year Proctors Report Dropdown */}
-          <div className="relative">
-            <button
-              onClick={() => setShowProctorDropdown(!showProctorDropdown)}
-              disabled={downloadingYear !== null}
-              className="px-3.5 py-1.5 rounded-xl border border-amber-300 bg-amber-50 hover:bg-amber-100 text-[#92400E] text-xs font-bold flex items-center gap-1.5 shadow-sm transition-all cursor-pointer"
-              title="Download single Excel file containing all proctors for a year with separate sheets"
-            >
-              {downloadingYear !== null ? (
-                <RefreshCw size={13} className="animate-spin text-[#92400E]" />
-              ) : (
-                <Download size={13} />
-              )}
-              <span>Proctors Report (.xlsx)</span>
-              <ChevronDown size={13} />
-            </button>
-
-            {showProctorDropdown && (
-              <div className="absolute right-0 mt-1 w-52 bg-white border border-[#E5E7EB] rounded-xl shadow-xl z-50 py-1 animate-fade-in">
-                <div className="px-3 py-1.5 text-[11px] font-bold text-[#6B7280] border-b border-[#F3F4F6]">
-                  Separate sheet per proctor (.xlsx)
+          <div className="plots">
+            <section className="box">
+              <header>
+                <h2>Daily progress</h2>
+                <p>New solves · {days.length} days</p>
+              </header>
+              <ResponsiveContainer width="100%" height={198}>
+                <AreaChart data={trend} margin={{ right: 16, top: 14 }}>
+                  <defs>
+                    <linearGradient id="amberFill" x2="0" y2="1">
+                      <stop stopColor="#e8ae42" stopOpacity=".4" />
+                      <stop
+                        offset="100%"
+                        stopColor="#e8ae42"
+                        stopOpacity=".02"
+                      />
+                    </linearGradient>
+                  </defs>
+                  <CartesianGrid vertical={false} strokeDasharray="4 4" />
+                  <XAxis dataKey="day" minTickGap={24} />
+                  <YAxis allowDecimals={false} width={46} />
+                  <Tooltip />
+                  <Area
+                    dataKey="Solves"
+                    stroke="#bd790c"
+                    strokeWidth={3}
+                    fill="url(#amberFill)"
+                    dot={{ r: 2 }}
+                    isAnimationActive={false}
+                  />
+                </AreaChart>
+              </ResponsiveContainer>
+              <div className="heat">
+                {trend.map((t) => (
+                  <i
+                    key={t.date}
+                    title={
+                      t.date +
+                      " · " +
+                      fmt(t.Solves) +
+                      " solves · " +
+                      t.Observed +
+                      " observed"
+                    }
+                    style={{
+                      background:
+                        t.Solves == null
+                          ? "#e2e8f0"
+                          : "rgba(13,148,136," +
+                            (0.12 +
+                              (0.88 * t.Solves) /
+                                Math.max(
+                                  1,
+                                  ...trend.map((v) => v.Solves || 0),
+                                )) +
+                            ")",
+                    }}
+                  />
+                ))}
+              </div>
+              <p>
+                Active = at least one new solve. {totals["Incomplete history"]}{" "}
+                students have missing days. Grey indicates no usable data.
+              </p>
+            </section>
+            <section className="box">
+              <h2>
+                Difficulty mix <span>Lifetime</span>
+              </h2>
+              {(["easy", "medium", "hard"] as const).map((key, i) => (
+                <div className="mix" key={key}>
+                  <header>
+                    {key}
+                    <b>{fmt(sum(rows, key))}</b>
+                  </header>
+                  <div>
+                    <i
+                      style={{
+                        width: pct(sum(rows, key), totals["Lifetime solves"]),
+                        background: ["#108876", "#d59826", "#d25b61"][i],
+                      }}
+                    />
+                  </div>
                 </div>
-                {[1, 2, 3, 4].map(y => (
+              ))}
+              <header>
+                <div>
+                  <p>Contest entrants</p>
+                  <h2>{totals["Contest entrants"]}</h2>
+                </div>
+                <div>
+                  <p>Average rating</p>
+                  <h2>{fmt(totals["Avg rating"])}</h2>
+                </div>
+              </header>
+            </section>
+          </div>
+          <section className="box">
+            <header>
+              <h2>Performance comparison</h2>
+              <nav>
+                {(["dept", "year", "pid"] as const).map((k) => (
                   <button
-                    key={y}
-                    onClick={() => handleDownloadProctorExcel(y)}
-                    className="w-full text-left px-3 py-2 text-xs font-semibold text-[#1F2933] hover:bg-amber-50 hover:text-[#92400E] flex items-center justify-between transition-colors"
+                    key={k}
+                    aria-pressed={tab === k}
+                    onClick={() => {
+                      setTab(k);
+                      setQuery("");
+                    }}
                   >
-                    <span>{y === 1 ? '1st' : y === 2 ? '2nd' : y === 3 ? '3rd' : '4th'} Year Proctors</span>
-                    <Download size={12} className="opacity-60" />
+                    {{ dept: "Departments", year: "Years", pid: "Proctors" }[k]}
                   </button>
                 ))}
-                <div className="border-t border-[#F3F4F6] mt-1 pt-1">
-                  <button
-                    onClick={() => handleDownloadProctorExcel('all')}
-                    className="w-full text-left px-3 py-2 text-xs font-bold text-[#C58A22] hover:bg-[#FFF9EC] flex items-center justify-between transition-colors"
-                  >
-                    <span>All Years Proctors</span>
-                    <Download size={12} />
-                  </button>
-                </div>
-              </div>
-            )}
-          </div>
-
-          <button onClick={handleExport} className="btn btn-secondary btn-sm flex items-center gap-1.5 shadow-sm cursor-pointer">
-            <Download size={14}/> Export Excel
-          </button>
-        </div>
-      </div>
-
-      {/* KPI Cards */}
-      <div className="grid grid-cols-2 md:grid-cols-5 gap-4">
-        {[
-          { label: 'Total Enrolled', value: overall.totalStudents || 0, color: '#374151', bg: '#f3f4f6' },
-          { label: 'Active Students', value: overall.activeStudents || 0, color: COLORS.active, bg: '#f0fdf4' },
-          { label: 'Total Solved', value: overall.totalSolved || 0, color: COLORS.primary, bg: '#fef3c7' },
-          { label: 'Avg Solved / Student', value: overall.avgSolved || 0, color: '#6366f1', bg: '#e0e7ff' },
-          { label: 'Sync Health %', value: `${overall.analyzedPercentage}%`, color: COLORS.active, bg: '#f0fdf4' },
-        ].map(s => (
-          <div key={s.label} className="p-5 rounded-xl border border-gray-100 shadow-sm" style={{ backgroundColor: s.bg }}>
-            <div className="text-3xl font-bold tracking-tight mb-1" style={{ color: s.color }}>{s.value}</div>
-            <div className="text-xs font-semibold text-gray-500 uppercase tracking-wide">{s.label}</div>
-          </div>
-        ))}
-      </div>
-
-      {/* Overall Report Section */}
-      <div className="space-y-4">
-        <h2 className="text-xl font-bold text-gray-800 border-b pb-2">Overall Analytics</h2>
-        <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-4 gap-6">
-          
-          {/* Difficulty Split (Donut) */}
-          <div className="card p-5 bg-white shadow-sm border border-gray-100 rounded-xl lg:col-span-1">
-            <h3 className="text-sm font-bold text-gray-600 mb-4">Total Solved Breakdown</h3>
-            <div className="h-64 relative">
-              {difficultyData.length > 0 ? (
-                <ResponsiveContainer width="100%" height="100%">
-                  <PieChart>
-                    <Pie data={difficultyData} innerRadius={60} outerRadius={80} paddingAngle={2} dataKey="value" stroke="none">
-                      {difficultyData.map((entry, index) => <Cell key={`cell-${index}`} fill={entry.color} />)}
-                    </Pie>
-                    <RechartsTooltip content={<CustomTooltip />} />
-                    <Legend verticalAlign="bottom" height={36} iconType="circle" />
-                  </PieChart>
-                </ResponsiveContainer>
-              ) : (
-                <EmptyChartState message="No solved problems recorded yet." />
-              )}
-              {difficultyData.length > 0 && (
-                <div className="absolute inset-0 flex flex-col items-center justify-center pointer-events-none pb-8">
-                  <span className="text-2xl font-bold text-gray-800">{overall.totalSolved}</span>
-                  <span className="text-[10px] text-gray-400 font-semibold uppercase">Total</span>
-                </div>
-              )}
-            </div>
-          </div>
-
-          {/* Sync Health (Bar) */}
-          <div className="card p-5 bg-white shadow-sm border border-gray-100 rounded-xl lg:col-span-1">
-            <h3 className="text-sm font-bold text-gray-600 mb-4">Sync Health Status</h3>
-            <div className="h-64">
-              <ResponsiveContainer width="100%" height="100%">
-                <BarChart data={syncHealthData} layout="vertical" margin={{ top: 5, right: 20, left: 0, bottom: 5 }}>
-                  <CartesianGrid strokeDasharray="3 3" horizontal={false} stroke="#f3f4f6" />
-                  <XAxis type="number" hide />
-                  <YAxis dataKey="name" type="category" axisLine={false} tickLine={false} tick={{ fill: '#6b7280', fontSize: 12 }} width={60} />
-                  <RechartsTooltip cursor={{fill: '#f9fafb'}} content={<CustomTooltip />} />
-                  <Bar dataKey="count" radius={[0, 4, 4, 0]}>
-                    {syncHealthData.map((entry, index) => (
-                      <Cell key={`cell-${index}`} fill={entry.color} />
+                <input
+                  aria-label="Search groups"
+                  placeholder="Search groups"
+                  value={query}
+                  onChange={(e) => setQuery(e.target.value)}
+                />
+              </nav>
+            </header>
+            <div className="scroll">
+              <table>
+                <thead>
+                  <tr>
+                    <th>Group</th>
+                    {Object.keys(totals).map((k) => (
+                      <th key={k}>{k}</th>
                     ))}
-                  </Bar>
-                </BarChart>
-              </ResponsiveContainer>
+                  </tr>
+                </thead>
+                <tbody>
+                  {grouped.map(({ id, label, ...stats }) => (
+                    <tr key={id}>
+                      <td>
+                        <button onClick={() => drill(id)}>
+                          {label}
+                          <ChevronRight />
+                        </button>
+                      </td>
+                      {Object.entries(stats).map(([k, v]) => (
+                        <td key={k}>
+                          {k === "Participation" && (
+                            <meter
+                              min={0}
+                              max={100}
+                              value={parseFloat(String(v))}
+                            />
+                          )}{" "}
+                          {fmt(v)}
+                        </td>
+                      ))}
+                    </tr>
+                  ))}
+                </tbody>
+              </table>
             </div>
-          </div>
-
-          {/* Trend Line */}
-          <div className="card p-5 bg-white shadow-sm border border-gray-100 rounded-xl lg:col-span-2">
-            <h3 className="text-sm font-bold text-gray-600 mb-4 flex justify-between">
-              <span>Total Solved Trend (30 Days)</span>
-              <TrendingUp size={16} className="text-gray-400" />
-            </h3>
-            <div className="h-64">
-              {trendData.length > 1 ? (
-                <ResponsiveContainer width="100%" height="100%">
-                  <LineChart data={trendData} margin={{ top: 5, right: 10, left: -20, bottom: 5 }}>
-                    <CartesianGrid strokeDasharray="3 3" vertical={false} stroke="#f3f4f6" />
-                    <XAxis dataKey="date" tick={{ fill: '#9ca3af', fontSize: 11 }} tickLine={false} axisLine={false} minTickGap={30} />
-                    <YAxis tick={{ fill: '#9ca3af', fontSize: 11 }} tickLine={false} axisLine={false} />
-                    <RechartsTooltip content={<CustomTooltip />} />
-                    <Line type="monotone" dataKey="totalSolved" name="Total Solved" stroke={COLORS.primary} strokeWidth={3} dot={false} activeDot={{ r: 6, fill: COLORS.primary, stroke: '#fff', strokeWidth: 2 }} />
-                  </LineChart>
-                </ResponsiveContainer>
-              ) : (
-                <EmptyChartState message="Not enough history yet — check back after a few days of syncing." />
-              )}
+            {!grouped.length && <p>No matching groups.</p>}
+          </section>
+          <section id="roster" className="box">
+            <header>
+              <h2>Student progress · {list.length}</h2>
+              <nav>
+                <button
+                  disabled={!list.length}
+                  onClick={() => excel(false, true)}
+                >
+                  <Download />
+                  Export these students
+                </button>
+                <select
+                  aria-label="Activity"
+                  value={filter}
+                  onChange={(e) => setFilter(e.target.value)}
+                >
+                  {Object.keys(checks).map((k) => (
+                    <option key={k}>{k}</option>
+                  ))}
+                </select>
+                <input
+                  aria-label="Search students"
+                  placeholder="Name, roll or proctor"
+                  value={search}
+                  onChange={(e) => setSearch(e.target.value)}
+                />
+              </nav>
+            </header>
+            <p>
+              Highest gains first · No progress requires complete coverage ·{" "}
+              {filter} {search}
+            </p>
+            <div className="scroll">
+              <table>
+                <thead>
+                  <tr>
+                    {Object.keys(studentInfo(rows[0])).map((k) => (
+                      <th key={k}>{k}</th>
+                    ))}
+                  </tr>
+                </thead>
+                <tbody>
+                  {list.slice(0, printing ? list.length : limit).map((r) => (
+                    <tr key={r.id}>
+                      {Object.values(studentInfo(r)).map((v, j) => (
+                        <td key={j}>{fmt(v)}</td>
+                      ))}
+                    </tr>
+                  ))}
+                </tbody>
+              </table>
             </div>
-          </div>
-          
-        </div>
-      </div>
-
-      {/* Year-wise Report Section */}
-      <div className="space-y-4 pt-4">
-        <h2 className="text-xl font-bold text-gray-800 border-b pb-2">Year-wise Analysis</h2>
-        <div className="grid grid-cols-1 lg:grid-cols-3 gap-6">
-          
-          {/* Key Metrics Grouped Bar */}
-          <div className="card p-5 bg-white shadow-sm border border-gray-100 rounded-xl lg:col-span-2">
-            <h3 className="text-sm font-bold text-gray-600 mb-4">Performance & Engagement across Cohorts</h3>
-            <div className="h-72">
-              {yearWise.length > 0 ? (
-                <ResponsiveContainer width="100%" height="100%">
-                  <BarChart data={yearWise} margin={{ top: 10, right: 10, left: -20, bottom: 5 }}>
-                    <CartesianGrid strokeDasharray="3 3" vertical={false} stroke="#f3f4f6" />
-                    <XAxis dataKey="label" tick={{ fill: '#6b7280', fontSize: 12, fontWeight: 500 }} tickLine={false} axisLine={false} />
-                    <YAxis tick={{ fill: '#9ca3af', fontSize: 11 }} tickLine={false} axisLine={false} />
-                    <RechartsTooltip cursor={{fill: '#f9fafb'}} content={<CustomTooltip />} />
-                    <Legend verticalAlign="top" height={36} wrapperStyle={{ fontSize: '12px' }} />
-                    <Bar dataKey="avgSolved" name="Avg Solved" fill="#8b5cf6" radius={[4, 4, 0, 0]} />
-                    <Bar dataKey="activePercentage" name="Active %" fill={COLORS.active} radius={[4, 4, 0, 0]} />
-                    <Bar dataKey="attendancePercentage" name="Contest Attendance %" fill="#3b82f6" radius={[4, 4, 0, 0]} />
-                  </BarChart>
-                </ResponsiveContainer>
-              ) : (
-                <EmptyChartState message="No year-wise data available." />
-              )}
-            </div>
-          </div>
-
-          {/* Difficulty Breakdown Stacked */}
-          <div className="card p-5 bg-white shadow-sm border border-gray-100 rounded-xl lg:col-span-1">
-            <h3 className="text-sm font-bold text-gray-600 mb-4">Difficulty Distribution</h3>
-            <div className="h-72">
-               {yearWise.length > 0 ? (
-                <ResponsiveContainer width="100%" height="100%">
-                  <BarChart data={yearWise} layout="vertical" margin={{ top: 10, right: 20, left: 5, bottom: 5 }}>
-                    <CartesianGrid strokeDasharray="3 3" horizontal={false} stroke="#f3f4f6" />
-                    <XAxis type="number" hide />
-                    <YAxis dataKey="label" type="category" tick={{ fill: '#6b7280', fontSize: 12 }} tickLine={false} axisLine={false} width={60} />
-                    <RechartsTooltip cursor={{fill: '#f9fafb'}} content={<CustomTooltip />} />
-                    <Legend verticalAlign="bottom" height={24} wrapperStyle={{ fontSize: '11px' }} />
-                    <Bar dataKey="avgEasy" name="Easy" stackId="a" fill={COLORS.easy} />
-                    <Bar dataKey="avgMedium" name="Medium" stackId="a" fill={COLORS.medium} />
-                    <Bar dataKey="avgHard" name="Hard" stackId="a" fill={COLORS.hard} radius={[0, 4, 4, 0]} />
-                  </BarChart>
-                </ResponsiveContainer>
-              ) : (
-                <EmptyChartState message="No difficulty data available." />
-              )}
-            </div>
-          </div>
-
-        </div>
-      </div>
-
-      {/* Department Comparison (Admin Only) */}
-      {isAdminOrPlacement && (
-        <div className="space-y-4 pt-4">
-          <h2 className="text-xl font-bold text-gray-800 border-b pb-2 flex items-center justify-between">
-            <span>Department Comparison</span>
-            <span className="text-xs font-semibold bg-gray-100 text-gray-500 px-2 py-1 rounded">ADMIN ONLY</span>
-          </h2>
-          <div className="grid grid-cols-1 lg:grid-cols-3 gap-6">
-            
-            {/* Dept Total Solved (Bar) */}
-            <div className="card p-5 bg-white shadow-sm border border-gray-100 rounded-xl lg:col-span-2">
-              <h3 className="text-sm font-bold text-gray-600 mb-4">Total Solved by Department</h3>
-              <div className="h-72">
-                {deptComparison.length > 0 ? (
-                  <ResponsiveContainer width="100%" height="100%">
-                    <BarChart data={deptComparison} margin={{ top: 10, right: 10, left: -10, bottom: 5 }}>
-                      <CartesianGrid strokeDasharray="3 3" vertical={false} stroke="#f3f4f6" />
-                      <XAxis dataKey="code" tick={{ fill: '#6b7280', fontSize: 12, fontWeight: 600 }} tickLine={false} axisLine={false} />
-                      <YAxis tick={{ fill: '#9ca3af', fontSize: 11 }} tickLine={false} axisLine={false} />
-                      <RechartsTooltip cursor={{fill: '#f9fafb'}} content={<CustomTooltip />} />
-                      <Bar dataKey="totalSolved" name="Total Solved" fill={COLORS.primary} radius={[4, 4, 0, 0]} />
-                    </BarChart>
-                  </ResponsiveContainer>
-                ) : (
-                  <EmptyChartState message="No department data available." />
-                )}
-              </div>
-            </div>
-
-            {/* Dept Radar */}
-            <div className="card p-5 bg-white shadow-sm border border-gray-100 rounded-xl lg:col-span-1">
-              <h3 className="text-sm font-bold text-gray-600 mb-4">KPI Radar</h3>
-              <div className="h-72">
-                {deptComparison.length > 0 ? (
-                  <ResponsiveContainer width="100%" height="100%">
-                    <RadarChart cx="50%" cy="50%" outerRadius="70%" data={deptComparison}>
-                      <PolarGrid stroke="#e5e7eb" />
-                      <PolarAngleAxis dataKey="code" tick={{ fill: '#6b7280', fontSize: 11 }} />
-                      <PolarRadiusAxis angle={30} domain={[0, 100]} tick={false} axisLine={false} />
-                      <RechartsTooltip content={<CustomTooltip />} />
-                      <Radar name="Active %" dataKey="activePercentage" stroke={COLORS.active} fill={COLORS.active} fillOpacity={0.3} />
-                      <Radar name="Attendance %" dataKey="attendancePercentage" stroke="#3b82f6" fill="#3b82f6" fillOpacity={0.3} />
-                      <Legend wrapperStyle={{ fontSize: '11px' }} />
-                    </RadarChart>
-                  </ResponsiveContainer>
-                ) : (
-                  <EmptyChartState message="Not enough data for radar." />
-                )}
-              </div>
-            </div>
-
-          </div>
-        </div>
+            {list.length > limit && (
+              <button onClick={() => setLimit(limit + 30)}>Show more</button>
+            )}
+          </section>
+          <p>
+            Growth compares equal periods for students with full coverage in
+            both. A dash indicates missing data or a zero baseline. Activity
+            uses changes between consecutive UTC snapshots and today’s synced
+            daily count. Missing days are excluded. Enrollment, assignments,
+            contest records, sync and lifetime statistics reflect current
+            records. Excel includes the scoped roster and a separate sheet for
+            matching students when narrowed.
+          </p>
+        </>
       )}
-
     </div>
   );
 }

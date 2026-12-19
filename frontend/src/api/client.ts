@@ -111,6 +111,7 @@ export const authApi = {
 };
 
 export const reportsApi = {
+  dashboard: () => request('/api/reports/dashboard'),
   getOverall: (params?: any) => {
     const query = params ? '?' + new URLSearchParams(params).toString() : '';
     return request(`/api/reports/overall${query}`);

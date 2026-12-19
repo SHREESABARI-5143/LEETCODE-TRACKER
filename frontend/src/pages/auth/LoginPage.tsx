@@ -12,7 +12,7 @@ export default function LoginPage() {
 
   useEffect(() => {
     if (user) {
-      const routes: Record<string, string> = { admin: '/admin', hod: '/hod', proctor: '/proctor', placement: '/admin' };
+      const routes: Record<string, string> = { admin: '/admin', hod: '/hod', proctor: '/proctor', placement: '/hod/reports' };
       navigate(routes[user.role] || '/');
     }
   }, [user, navigate]);
