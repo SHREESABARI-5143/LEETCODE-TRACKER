@@ -5,7 +5,7 @@ import {
 } from 'lucide-react';
 import * as XLSX from 'xlsx';
 import { useAuthStore } from '../../store/authStore';
-import { uploadApi, studentsApi } from '../../api/client';
+import { uploadApi, studentsApi, reportsApi } from '../../api/client';
 
 const YEAR_LABELS: Record<number, string> = { 1: '1st Year', 2: '2nd Year', 3: '3rd Year', 4: '4th Year' };
 const YEAR_COLORS: Record<number, { bg: string; accent: string; light: string }> = {
@@ -73,7 +73,7 @@ function YearImportPanel({ year, counts, onCountsRefresh }: { year: number; coun
   async function fetchStudents() {
     setLoadingStudents(true);
     try {
-      const res = await studentsApi.getStudents({ year, limit: 200 });
+      const res = await studentsApi.getStudents({ year, limit: 10000 });
       const data = res.data;
       if (data?.students) {
         setStudents(data.students.map((s: any) => ({

@@ -39,6 +39,7 @@ export interface ProctorStudent {
   dailySolved: number;
   weeklySolved: number;
   monthlySolved: number;
+  idChangeCount?: number;
   status: 'active' | 'attention' | 'inactive';
 }
 
@@ -192,72 +193,59 @@ export default function ProctorPerformance() {
     return list;
   }, [allProctorStudents, searchQuery, statusFilter, sectionFilter]);
 
-  // Download Proctor Excel/CSV Report Handler
-  const handleDownloadProctorReport = (p: ProctorMetrics) => {
-    const yearLabel = getYearName(p.year);
-    const sectionsLabel = p.assignedSections.join(', ');
+  const [downloadingYear, setDownloadingYear] = useState<number | 'all' | null>(null);
+  const [downloadingProctorId, setDownloadingProctorId] = useState<string | null>(null);
 
-    const summaryLines = [
-      'PROCTOR PERFORMANCE REPORT',
-      `Proctor Name,${p.name}`,
-      `Academic Year,${yearLabel}`,
-      `Assigned Sections,"${sectionsLabel}"`,
-      `Total Students,${p.studentCount}`,
-      `Active Students,${p.attendedStudents.length}`,
-      `Inactive / Attention Needed,${p.notAttendedStudents.length}`,
-      `Active Percentage,${p.activePercentage}%`,
-      `Attention Needed Count,${p.attentionCount}`,
-      '',
-      'STUDENT ATTENDANCE & LEETCODE PERFORMANCE DETAILS',
-      'S.No,Student Name,Register No,Year,Section,LeetCode Handle,Total Solved,Easy,Medium,Hard,Status'
-    ];
+  // Download All or Year-wise Proctors Report in Single Excel (.xlsx) File
+  const handleDownloadYearProctorsReport = async (year: number | 'all') => {
+    setDownloadingYear(year);
+    try {
+      const yearParam = year === 'all' ? 'year=all' : `year=${year}`;
+      const res = await fetch(`${API}/analytics/proctors/export?${yearParam}`, {
+        headers: { Authorization: `Bearer ${token}` }
+      });
+      if (!res.ok) throw new Error('Failed to generate Year Proctors report');
+      const blob = await res.blob();
+      const url = window.URL.createObjectURL(blob);
+      const link = document.createElement('a');
+      link.href = url;
+      link.download = year === 'all' ? 'Proctors_Report_All_Years.xlsx' : `Proctors_Report_Year_${year}.xlsx`;
+      document.body.appendChild(link);
+      link.click();
+      link.remove();
+      window.URL.revokeObjectURL(url);
+    } catch (err) {
+      console.error(err);
+      alert('Failed to download Year Proctors report. Please try again.');
+    } finally {
+      setDownloadingYear(null);
+    }
+  };
 
-    // Export ALL students (Not Attended first, Attended second)
-    const notAttendedRows = p.notAttendedStudents.map((s, idx) => [
-      idx + 1,
-      `"${s.name}"`,
-      `"${s.registerNo}"`,
-      `"${yearLabel}"`,
-      `"Y${p.year}-${s.section}"`,
-      `"${s.leetcodeUsername}"`,
-      s.totalSolved,
-      s.easySolved,
-      s.mediumSolved,
-      s.hardSolved,
-      '"Inactive / Low Solved"'
-    ]);
-
-    const attendedRows = p.attendedStudents.map((s, idx) => [
-      p.notAttendedStudents.length + idx + 1,
-      `"${s.name}"`,
-      `"${s.registerNo}"`,
-      `"${yearLabel}"`,
-      `"Y${p.year}-${s.section}"`,
-      `"${s.leetcodeUsername}"`,
-      s.totalSolved,
-      s.easySolved,
-      s.mediumSolved,
-      s.hardSolved,
-      '"Active"'
-    ]);
-
-    const csvContent = 'data:text/csv;charset=utf-8,' + [
-      ...summaryLines,
-      ...notAttendedRows.map(e => e.join(',')),
-      ...attendedRows.map(e => e.join(','))
-    ].join('\n');
-
-    const encodedUri = encodeURI(csvContent);
-    const link = document.createElement('a');
-    link.setAttribute('href', encodedUri);
-
-    const sanitizedName = p.name.replace(/[^a-zA-Z0-9]/g, '_');
-    const filename = `Proctor_Report_${sanitizedName}_${yearLabel.replace(' ', '_')}.csv`;
-
-    link.setAttribute('download', filename);
-    document.body.appendChild(link);
-    link.click();
-    document.body.removeChild(link);
+  // Download Single Proctor Excel (.xlsx) Report Handler
+  const handleDownloadSingleProctorExcel = async (p: ProctorMetrics) => {
+    setDownloadingProctorId(p.id);
+    try {
+      const res = await fetch(`${API}/analytics/proctors/${p.id}/export?year=${p.year}`, {
+        headers: { Authorization: `Bearer ${token}` }
+      });
+      if (!res.ok) throw new Error('Failed to generate proctor report');
+      const blob = await res.blob();
+      const url = window.URL.createObjectURL(blob);
+      const link = document.createElement('a');
+      link.href = url;
+      const sanitizedName = p.name.replace(/[^a-zA-Z0-9]/g, '_');
+      link.download = `Proctor_Report_${sanitizedName}_Year_${p.year}.xlsx`;
+      document.body.appendChild(link);
+      link.click();
+      link.remove();
+      window.URL.revokeObjectURL(url);
+    } catch (err) {
+      console.error(err);
+      alert('Failed to download proctor report. Please try again.');
+    } finally {
+      setDownloadingProctorId(null);
+    }
   };
 
   if (loading) {
@@ -421,13 +409,18 @@ export default function ProctorPerformance() {
             )}
           </div>
 
-          {/* Download CSV Action Button */}
+          {/* Download Excel Action Button */}
           <button
-            onClick={() => handleDownloadProctorReport(selectedProctor)}
+            onClick={() => handleDownloadSingleProctorExcel(selectedProctor)}
+            disabled={downloadingProctorId === selectedProctor.id}
             className="px-4 py-2 rounded-xl bg-amber-500 hover:bg-amber-400 text-black text-xs font-bold flex items-center gap-1.5 shadow-sm transition-all w-full sm:w-auto justify-center"
           >
-            <Download size={14} />
-            <span>Download Report (.csv)</span>
+            {downloadingProctorId === selectedProctor.id ? (
+              <RefreshCw size={14} className="animate-spin text-black" />
+            ) : (
+              <Download size={14} />
+            )}
+            <span>Download Report (.xlsx)</span>
           </button>
         </div>
 
@@ -451,6 +444,7 @@ export default function ProctorPerformance() {
                   <th>Student Info</th>
                   <th>LeetCode Handle</th>
                   <th className="text-center">Section</th>
+                  <th className="text-center">ID Changes</th>
                   <th className="text-center">Total Solved</th>
                   <th className="text-center">Easy / Med / Hard</th>
                   <th className="text-center">Today Solved</th>
@@ -460,7 +454,7 @@ export default function ProctorPerformance() {
               <tbody className="divide-y divide-[#E5E7EB]">
                 {filteredProctorStudents.length === 0 ? (
                   <tr>
-                    <td colSpan={8} className="text-center py-10 text-[#9CA3AF] font-medium">
+                    <td colSpan={9} className="text-center py-10 text-[#9CA3AF] font-medium">
                       No students found matching current filters.
                     </td>
                   </tr>
@@ -487,6 +481,15 @@ export default function ProctorPerformance() {
                         </td>
                         <td className="text-center font-bold text-[#1F2933]">
                           {st.section}
+                        </td>
+                        <td className="text-center" title="Total LeetCode ID changes">
+                          {(st.idChangeCount || 0) > 0 ? (
+                            <span className="inline-flex items-center justify-center px-2 py-0.5 rounded-full text-[11px] font-bold bg-[#FDF8EC] text-[#C58A22] border border-[#C58A22]/30">
+                              {st.idChangeCount}
+                            </span>
+                          ) : (
+                            <span className="text-[#9CA3AF] font-medium">0</span>
+                          )}
                         </td>
                         <td className="text-center font-bold text-sm text-[#1F2933]">
                           {st.totalSolved}
@@ -545,7 +548,21 @@ export default function ProctorPerformance() {
           </p>
         </div>
 
-        <div className="flex items-center gap-2 self-start sm:self-auto">
+        <div className="flex items-center gap-2 self-start sm:self-auto flex-wrap">
+          <button
+            type="button"
+            onClick={() => handleDownloadYearProctorsReport('all')}
+            disabled={downloadingYear === 'all'}
+            className="px-3.5 py-1.5 rounded-xl border border-[#E5E7EB] bg-white text-[#1F2933] text-xs font-semibold hover:bg-[#FAFAFA] flex items-center gap-1.5 shadow-sm transition-all"
+            title="Download single Excel file containing all proctors across all years with separate sheets"
+          >
+            {downloadingYear === 'all' ? (
+              <RefreshCw size={13} className="animate-spin text-[#C58A22]" />
+            ) : (
+              <Download size={13} className="text-[#C58A22]" />
+            )}
+            <span>Export All Proctors (.xlsx)</span>
+          </button>
           <button
             onClick={() => setIsAddModalOpen(true)}
             className="px-3.5 py-1.5 rounded-xl border border-[#E5E7EB] bg-[#C58A22] text-white text-xs font-semibold hover:bg-[#B37A1B] flex items-center gap-1.5 shadow-sm transition-all"
@@ -568,14 +585,30 @@ export default function ProctorPerformance() {
         return (
           <div key={group.year} className="space-y-3">
             {/* Year Sub-heading */}
-            <div className="flex items-center justify-between border-b border-[#E5E7EB] pb-2">
+            <div className="flex items-center justify-between border-b border-[#E5E7EB] pb-2 flex-wrap gap-2">
               <h2 className="text-base font-bold text-[#1F2933] flex items-center gap-2">
                 <span className="w-2.5 h-2.5 rounded-full bg-[#C58A22]"></span>
                 {group.label}
               </h2>
-              <span className="text-xs font-semibold text-[#6B7280]">
-                {group.proctors.length} {group.proctors.length === 1 ? 'Proctor' : 'Proctors'} Assigned
-              </span>
+              <div className="flex items-center gap-3">
+                <span className="text-xs font-semibold text-[#6B7280]">
+                  {group.proctors.length} {group.proctors.length === 1 ? 'Proctor' : 'Proctors'} Assigned
+                </span>
+                <button
+                  type="button"
+                  onClick={() => handleDownloadYearProctorsReport(group.year)}
+                  disabled={downloadingYear === group.year}
+                  className="px-3.5 py-1.5 rounded-xl border border-amber-300 bg-amber-50 hover:bg-amber-100 text-[#92400E] text-xs font-bold flex items-center gap-1.5 shadow-sm transition-all"
+                  title={`Download single Excel file containing all ${group.label} with separate sheets per proctor`}
+                >
+                  {downloadingYear === group.year ? (
+                    <RefreshCw size={13} className="animate-spin text-[#92400E]" />
+                  ) : (
+                    <Download size={13} />
+                  )}
+                  <span>Download {getYearName(group.year)} Report (.xlsx)</span>
+                </button>
+              </div>
             </div>
 
             {/* Proctors Grid */}
@@ -651,12 +684,17 @@ export default function ProctorPerformance() {
                         type="button"
                         onClick={(e) => {
                           e.stopPropagation();
-                          handleDownloadProctorReport(proctor);
+                          handleDownloadSingleProctorExcel(proctor);
                         }}
+                        disabled={downloadingProctorId === proctor.id}
                         className="py-2 px-3 rounded-xl border border-[#E5E7EB] hover:bg-[#F3F4F6] text-[#1F2933] text-xs font-semibold transition-all flex items-center gap-1.5"
-                        title="Download CSV Report"
+                        title="Download Proctor Report (.xlsx)"
                       >
-                        <Download size={13} />
+                        {downloadingProctorId === proctor.id ? (
+                          <RefreshCw size={13} className="animate-spin text-[#C58A22]" />
+                        ) : (
+                          <Download size={13} />
+                        )}
                       </button>
                     </div>
                   </div>

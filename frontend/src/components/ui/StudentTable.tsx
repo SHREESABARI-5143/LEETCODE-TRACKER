@@ -5,7 +5,7 @@ import type { Student } from '../../types';
 import DifficultyBar from '../ui/DifficultyBar';
 import RatingBadge from '../ui/RatingBadge';
 
-type SortKey = 'name' | 'totalSolved' | 'easySolved' | 'mediumSolved' | 'hardSolved' | 'contestRating' | 'yearRank' | 'dailySolved';
+type SortKey = 'name' | 'totalSolved' | 'easySolved' | 'mediumSolved' | 'hardSolved' | 'contestRating' | 'yearRank' | 'dailySolved' | 'idChangeCount';
 
 interface Props {
   students: Student[];
@@ -42,6 +42,7 @@ export default function StudentTable({ students, showYear, showSection, showProc
         case 'contestRating': av = a.profile?.contestRating ?? 0; bv = b.profile?.contestRating ?? 0; break;
         case 'yearRank':      av = a.yearRank ?? 999;  bv = b.yearRank ?? 999;  break;
         case 'dailySolved':   av = a.dailySolved ?? 0; bv = b.dailySolved ?? 0; break;
+        case 'idChangeCount': av = a.idChangeCount ?? 0; bv = b.idChangeCount ?? 0; break;
         default: av = 0; bv = 0;
       }
       return sortDir === 'asc' ? av - bv : bv - av;
@@ -83,6 +84,9 @@ export default function StudentTable({ students, showYear, showSection, showProc
               <th>Reg. No</th>
               {showYear    && <th>Year</th>}
               {showSection && <th>Sec</th>}
+              <th style={{ cursor: 'pointer' }} onClick={() => toggleSort('idChangeCount')} title="Total LeetCode ID changes">
+                <span className="flex items-center gap-1">ID Changes <SortIcon k="idChangeCount" /></span>
+              </th>
               {showProctor && <th>Proctor</th>}
               <th style={{ cursor: 'pointer' }} onClick={() => toggleSort('totalSolved')}>
                 <span className="flex items-center gap-1">Solved <SortIcon k="totalSolved" /></span>
@@ -141,6 +145,15 @@ export default function StudentTable({ students, showYear, showSection, showProc
                 <td style={{ color: '#6B7280', fontSize: '13px' }}>{s.registerNo}</td>
                 {showYear    && <td><span className="badge badge-primary" style={{ fontSize: '11px' }}>Year {s.year}</span></td>}
                 {showSection && <td style={{ color: '#1F2933' }}>{s.section}</td>}
+                <td>
+                  {(s.idChangeCount ?? 0) > 0 ? (
+                    <span className="px-2 py-0.5 rounded-full text-[11px] font-bold bg-[#FDF8EC] text-[#C58A22] border border-[#C58A22]/30">
+                      {s.idChangeCount}
+                    </span>
+                  ) : (
+                    <span className="text-[#9CA3AF] text-xs font-medium">0</span>
+                  )}
+                </td>
                 {showProctor && <td style={{ color: '#6B7280', fontSize: '13px', maxWidth: 140 }}><span className="truncate block">{s.proctorName}</span></td>}
                 <td className="font-semibold" style={{ color: '#1F2933' }}>{s.profile?.totalSolved ?? 'N/A'}</td>
                 <td style={{ minWidth: 160 }}>

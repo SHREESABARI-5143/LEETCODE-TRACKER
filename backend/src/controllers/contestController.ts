@@ -50,9 +50,17 @@ async function getUpcomingContest(req, res, next) {
       const contests = apiRes.data?.data?.topTwoContests || [];
       const now = Math.floor(Date.now() / 1000);
 
-      // Pick the first contest that hasn't ended yet
-      let selected = contests.find(c => c.startTime + c.duration > now);
-      if (!selected && contests.length > 0) selected = contests[0];
+      // Sort contests by startTime ascending so earlier or currently active contest comes first
+      const sortedContests = [...contests].sort((a, b) => a.startTime - b.startTime);
+
+      // 1. Pick currently live contest if one is active right now
+      let selected = sortedContests.find(c => now >= c.startTime && now <= c.startTime + c.duration);
+      // 2. Or pick the nearest upcoming contest
+      if (!selected) {
+        selected = sortedContests.find(c => c.startTime > now);
+      }
+      // 3. Fallback to first available in array
+      if (!selected && sortedContests.length > 0) selected = sortedContests[0];
 
       if (selected) {
         const numberMatch = selected.title.match(/\d+/);
@@ -199,6 +207,7 @@ async function createContest(req, res, next) {
     const contestSlug = slugify(trimmedName);
     const num = contestNumber ? parseInt(contestNumber, 10) : null;
     const targetDeptId = req.scope?.isGlobal ? null : req.scope?.userDepartmentId || 1;
+    const contestDate = startTime ? new Date(startTime) : new Date();
 
     // Check if contest already exists
     const [existing] = await pool.query(
@@ -210,21 +219,22 @@ async function createContest(req, res, next) {
     if (existing.length > 0) {
       contestId = existing[0].id;
       await pool.query(
-        'UPDATE question_lists SET name = ?, contest_number = ?, contest_type = ?, department_id = ? WHERE id = ?',
-        [trimmedName, num, contestType, targetDeptId, contestId]
+        'UPDATE question_lists SET name = ?, contest_number = ?, contest_type = ?, department_id = ?, created_at = ? WHERE id = ?',
+        [trimmedName, num, contestType, targetDeptId, contestDate, contestId]
       );
       // Clean up previous child relations safely
       await pool.query(
-        `DELETE sqs FROM student_question_status sqs 
-         JOIN question_list_items qi ON sqs.question_list_item_id = qi.id 
-         WHERE qi.question_list_id = ?`,
+        `DELETE FROM student_question_status 
+         WHERE question_list_item_id IN (
+           SELECT id FROM question_list_items WHERE question_list_id = ?
+         )`,
         [contestId]
       );
       await pool.query('DELETE FROM question_list_items WHERE question_list_id = ?', [contestId]);
     } else {
       const [inserted] = await pool.query(
-        'INSERT INTO question_lists (name, contest_number, contest_type, department_id, created_at) VALUES (?, ?, ?, ?, NOW())',
-        [trimmedName, num, contestType, targetDeptId]
+        'INSERT INTO question_lists (name, contest_number, contest_type, department_id, created_at) VALUES (?, ?, ?, ?, ?)',
+        [trimmedName, num, contestType, targetDeptId, contestDate]
       );
       contestId = inserted.insertId;
     }
@@ -381,19 +391,28 @@ async function getCurrentContest(req, res, next) {
        FROM question_lists ql
        INNER JOIN question_list_items qi ON ql.id = qi.question_list_id
        GROUP BY ql.id
-       ORDER BY ql.contest_number DESC LIMIT 1`
+       ORDER BY 
+         CASE WHEN ql.created_at <= CURRENT_TIMESTAMP THEN 1 ELSE 2 END,
+         CASE WHEN ql.created_at <= CURRENT_TIMESTAMP THEN ql.created_at END DESC,
+         CASE WHEN ql.created_at > CURRENT_TIMESTAMP THEN ql.created_at END ASC,
+         ql.id DESC
+       LIMIT 1`
     );
 
     let contest;
     if (withQuestions.length > 0) {
       contest = withQuestions[0];
     } else {
-      // Fallback: pick the highest-numbered contest
+      // Fallback: pick the latest active or most recent contest chronologically (e.g. today's Biweekly contest)
       const [all] = await pool.query(
         `SELECT ql.id, ql.name, ql.contest_number, ql.contest_type, ql.created_at
          FROM question_lists ql
-         WHERE ql.contest_number IS NOT NULL
-         ORDER BY ql.contest_number DESC LIMIT 1`
+         ORDER BY 
+           CASE WHEN ql.created_at <= CURRENT_TIMESTAMP THEN 1 ELSE 2 END,
+           CASE WHEN ql.created_at <= CURRENT_TIMESTAMP THEN ql.created_at END DESC,
+           CASE WHEN ql.created_at > CURRENT_TIMESTAMP THEN ql.created_at END ASC,
+           ql.id DESC
+         LIMIT 1`
       );
       if (all.length > 0) {
         contest = all[0];
@@ -451,7 +470,7 @@ async function getContestDetail(req, res, next) {
           : { whereSql: '', params: [] });
 
     const [students] = await pool.query(
-      `SELECT s.id, s.roll_number, s.name, s.leetcode_username, s.year_of_study, s.sync_status,
+      `SELECT s.id, s.roll_number, s.name, s.leetcode_username, s.year_of_study, s.section, s.sync_status,
               COALESCE(p.full_name, u.name) AS proctor_name,
               ls.total_solved, ls.easy_solved, ls.medium_solved, ls.hard_solved, ls.ranking, ls.contest_rating,
               ls.daily_solved, ls.weekly_solved, ls.monthly_solved
@@ -477,6 +496,19 @@ async function getContestDetail(req, res, next) {
     statuses.forEach(st => {
       const key = `${st.student_id}_${st.question_list_item_id}`;
       statusMap.set(key, Boolean(st.solved));
+    });
+
+    // Fetch contest ranks for this contest
+    const [ranksRows] = await pool.query(
+      `SELECT student_id, contest_rank FROM student_contest_ranks WHERE question_list_id = ?`,
+      [contest.id]
+    );
+
+    const rankMap = new Map();
+    ranksRows.forEach(r => {
+      if (r.contest_rank !== null && r.contest_rank !== undefined) {
+        rankMap.set(r.student_id, parseInt(r.contest_rank, 10));
+      }
     });
 
     // Build problem summaries with solve counts
@@ -532,13 +564,18 @@ async function getContestDetail(req, res, next) {
       const totalProblems = items.length;
       const solvePercentage = totalProblems > 0 ? Math.round((solvedCount / totalProblems) * 100) : 0;
 
-      // Extract section from roll_number if available (e.g. 21A91A05B3 -> Section B)
-      let section = 'A';
-      const match = st.roll_number?.match(/[A-Z0-9]{8}([A-Z0-9])/i);
-      if (match) {
-        const char = match[1].toUpperCase();
-        if (['A', 'B', 'C', 'D', 'E', 'F'].includes(char)) section = char;
+      // Use s.section directly from database
+      let section = st.section ? String(st.section).toUpperCase().trim() : 'A';
+      if (!section || section === 'NULL') {
+        const match = st.roll_number?.match(/[A-Z0-9]{8}([A-Z0-9])/i);
+        if (match && ['A', 'B', 'C', 'D', 'E', 'F'].includes(match[1].toUpperCase())) {
+          section = match[1].toUpperCase();
+        } else {
+          section = 'A';
+        }
       }
+
+      const cRank = rankMap.has(st.id) ? rankMap.get(st.id) : null;
 
       return {
         id: String(st.id),
@@ -550,7 +587,10 @@ async function getContestDetail(req, res, next) {
         section,
         proctorName: st.year_of_study === 4 ? null : (st.proctor_name || 'Unassigned'),
         status: isAttended ? 'Attended' : 'Not Attended',
-        rank: st.ranking || null,
+        rank: isAttended ? (cRank || null) : null,
+        contestRank: isAttended ? cRank : null,
+        contest_rank: isAttended ? cRank : null,
+        globalRank: st.ranking || null,
         solvedCount,
         totalProblems,
         solvePercentage,
@@ -564,6 +604,28 @@ async function getContestDetail(req, res, next) {
         solvedSlugs,
         exactProblems
       };
+    });
+
+    studentRows.forEach(st => {
+      if (st.status === 'Attended') {
+        st.rank = st.contestRank || null;
+      } else {
+        st.rank = null;
+        st.contestRank = null;
+      }
+    });
+
+    // Default sort: Attended students first (by solvedCount DESC, then real contest rank ASC), followed by absent students
+    studentRows.sort((a, b) => {
+      if (a.status === 'Attended' && b.status !== 'Attended') return -1;
+      if (a.status !== 'Attended' && b.status === 'Attended') return 1;
+      if (a.status === 'Attended' && b.status === 'Attended') {
+        if (b.solvedCount !== a.solvedCount) return b.solvedCount - a.solvedCount;
+        if (a.rank && b.rank) return a.rank - b.rank;
+        if (a.rank && !b.rank) return -1;
+        if (!a.rank && b.rank) return 1;
+      }
+      return b.totalSolved - a.totalSolved;
     });
 
     const totalStudents = students.length;
@@ -587,6 +649,10 @@ async function getContestDetail(req, res, next) {
       isManaged: true
     };
 
+    const attendeeRanks = Array.from(rankMap.values()).filter(r => typeof r === 'number' && r > 0);
+    const bestContestRank = attendeeRanks.length > 0 ? Math.min(...attendeeRanks) : null;
+    const avgContestRank = attendeeRanks.length > 0 ? Math.round(attendeeRanks.reduce((a, b) => a + b, 0) / attendeeRanks.length) : null;
+
     res.json({
       success: true,
       data: {
@@ -601,6 +667,8 @@ async function getContestDetail(req, res, next) {
           totalProblems: items.length,
           totalSolved: totalContestSolved,
           avgSolved,
+          bestContestRank,
+          avgContestRank,
           avgEasySolved: 0,
           avgMediumSolved: 0,
           avgHardSolved: 0,
@@ -677,8 +745,8 @@ async function syncContestYear(req, res, next) {
     for (let i = 0; i < studentIds.length; i += 500) {
       const chunkIds = studentIds.slice(i, i + 500);
       const [existingRows] = await pool.query(
-        `SELECT student_id, total_solved, daily_start_total, baseline_cycle FROM leetcode_stats WHERE student_id IN (?)`,
-        [chunkIds]
+        `SELECT student_id, total_solved, daily_start_total, baseline_cycle FROM leetcode_stats WHERE student_id IN (${chunkIds.map(() => '?').join(',')})`,
+        chunkIds
       );
       existingRows.forEach(r => existingMap.set(r.student_id, r));
     }
@@ -687,17 +755,20 @@ async function syncContestYear(req, res, next) {
     let statsBuffer = [];
     let statusBuffer = [];
     let questionStatusBuffer = [];
+    let contestRankBuffer = [];
     const FLUSH_CHUNK = 50;
 
     async function flushBuffers() {
-      if (statsBuffer.length === 0 && statusBuffer.length === 0 && questionStatusBuffer.length === 0) return;
+      if (statsBuffer.length === 0 && statusBuffer.length === 0 && questionStatusBuffer.length === 0 && contestRankBuffer.length === 0) return;
 
       const statsToFlush = statsBuffer;
       const statusToFlush = statusBuffer;
       const qStatusToFlush = questionStatusBuffer;
+      const rankToFlush = contestRankBuffer;
       statsBuffer = [];
       statusBuffer = [];
       questionStatusBuffer = [];
+      contestRankBuffer = [];
 
       if (statsToFlush.length > 0) {
         const placeholders = [];
@@ -718,23 +789,27 @@ async function syncContestYear(req, res, next) {
              ranking, contest_rating, contest_global_rank,
              last_fetch_status, last_fetch_error, checksum_valid, updated_at)
           VALUES ${placeholders.join(', ')}
-          ON DUPLICATE KEY UPDATE
-            easy_solved = VALUES(easy_solved),
-            medium_solved = VALUES(medium_solved),
-            hard_solved = VALUES(hard_solved),
-            total_solved = VALUES(total_solved),
-            daily_start_total = IF(baseline_cycle != VALUES(baseline_cycle) OR baseline_cycle IS NULL, VALUES(daily_start_total), daily_start_total),
-            baseline_cycle = VALUES(baseline_cycle),
-            daily_solved = VALUES(daily_solved),
-            weekly_solved = VALUES(weekly_solved),
-            monthly_solved = VALUES(monthly_solved),
-            ranking = VALUES(ranking),
-            contest_rating = VALUES(contest_rating),
-            contest_global_rank = VALUES(contest_global_rank),
-            last_fetch_status = VALUES(last_fetch_status),
-            last_fetch_error = VALUES(last_fetch_error),
-            checksum_valid = VALUES(checksum_valid),
-            updated_at = NOW()
+          ON CONFLICT (student_id) DO UPDATE SET
+            easy_solved = EXCLUDED.easy_solved,
+            medium_solved = EXCLUDED.medium_solved,
+            hard_solved = EXCLUDED.hard_solved,
+            total_solved = EXCLUDED.total_solved,
+            daily_start_total = CASE 
+                                  WHEN leetcode_stats.baseline_cycle IS DISTINCT FROM EXCLUDED.baseline_cycle OR leetcode_stats.baseline_cycle IS NULL
+                                  THEN EXCLUDED.daily_start_total
+                                  ELSE leetcode_stats.daily_start_total
+                                END,
+            baseline_cycle = EXCLUDED.baseline_cycle,
+            daily_solved = EXCLUDED.daily_solved,
+            weekly_solved = EXCLUDED.weekly_solved,
+            monthly_solved = EXCLUDED.monthly_solved,
+            ranking = EXCLUDED.ranking,
+            contest_rating = EXCLUDED.contest_rating,
+            contest_global_rank = EXCLUDED.contest_global_rank,
+            last_fetch_status = EXCLUDED.last_fetch_status,
+            last_fetch_error = EXCLUDED.last_fetch_error,
+            checksum_valid = EXCLUDED.checksum_valid,
+            updated_at = CURRENT_TIMESTAMP
         `;
         await pool.query(sql, values);
       }
@@ -743,10 +818,16 @@ async function syncContestYear(req, res, next) {
         const successIds = statusToFlush.filter(s => s.success).map(s => s.id);
         const failedIds = statusToFlush.filter(s => !s.success).map(s => s.id);
         if (successIds.length > 0) {
-          await pool.query("UPDATE students SET sync_status = 'Success', last_synced_at = NOW() WHERE id IN (?)", [successIds]);
+          await pool.query(
+            `UPDATE students SET sync_status = 'Success', last_synced_at = NOW() WHERE id IN (${successIds.map(() => '?').join(',')})`,
+            successIds
+          );
         }
         if (failedIds.length > 0) {
-          await pool.query("UPDATE students SET sync_status = 'Failed', last_synced_at = NOW() WHERE id IN (?)", [failedIds]);
+          await pool.query(
+            `UPDATE students SET sync_status = 'Failed', last_synced_at = NOW() WHERE id IN (${failedIds.map(() => '?').join(',')})`,
+            failedIds
+          );
         }
       }
 
@@ -761,18 +842,36 @@ async function syncContestYear(req, res, next) {
           INSERT INTO student_question_status 
             (student_id, question_list_item_id, solved, solved_at, checked_at, verified_via)
           VALUES ${placeholders.join(', ')}
-          ON DUPLICATE KEY UPDATE
-            solved = VALUES(solved),
-            solved_at = VALUES(solved_at),
-            checked_at = NOW(),
-            verified_via = VALUES(verified_via)
+          ON CONFLICT (student_id, question_list_item_id) DO UPDATE SET
+            solved = EXCLUDED.solved,
+            solved_at = EXCLUDED.solved_at,
+            checked_at = CURRENT_TIMESTAMP,
+            verified_via = EXCLUDED.verified_via
+        `;
+        await pool.query(sql, values);
+      }
+
+      if (rankToFlush.length > 0) {
+        const placeholders = [];
+        const values = [];
+        for (const item of rankToFlush) {
+          placeholders.push('(?, ?, ?, NOW())');
+          values.push(item.studentId, item.questionListId, item.contestRank);
+        }
+        const sql = `
+          INSERT INTO student_contest_ranks
+            (student_id, question_list_id, contest_rank, updated_at)
+          VALUES ${placeholders.join(', ')}
+          ON CONFLICT (student_id, question_list_id) DO UPDATE SET
+            contest_rank = EXCLUDED.contest_rank,
+            updated_at = NOW()
         `;
         await pool.query(sql, values);
       }
     }
 
     let nextIdx = 0;
-    const CONCURRENCY = Math.min(35, students.length);
+    const CONCURRENCY = Math.min(60, students.length);
 
     async function worker() {
       while (nextIdx < students.length) {
@@ -782,7 +881,7 @@ async function syncContestYear(req, res, next) {
           if (statsResult.status === 'OK' && statsResult.data) {
             const d = statsResult.data;
             const existing = existingMap.get(st.id) || null;
-            const { dailyStartTotal, baselineCycle, dailySolved } = baselineService.resolveDailyBaseline(d.total_solved, existing, d.daily_solved);
+            const { dailyStartTotal, baselineCycle, dailySolved } = baselineService.resolveDailyBaseline(d.total_solved, existing);
 
             statsBuffer.push({
               studentId: st.id,
@@ -793,8 +892,8 @@ async function syncContestYear(req, res, next) {
               dailyStartTotal,
               baselineCycle,
               dailySolved,
-              weeklySolved: d.weekly_solved || 0,
-              monthlySolved: d.monthly_solved || 0,
+              weeklySolved: existing ? Number(existing.weekly_solved || 0) : 0,
+              monthlySolved: existing ? Number(existing.monthly_solved || 0) : 0,
               ranking: d.ranking,
               contestRating: d.contest_rating,
               contestGlobalRank: d.contest_global_rank,
@@ -818,6 +917,14 @@ async function syncContestYear(req, res, next) {
                 recentAcSubmissions: d.recent_ac_submissions
               });
 
+              if (evalRes.contestRank !== undefined && evalRes.contestRank !== null) {
+                contestRankBuffer.push({
+                  studentId: st.id,
+                  questionListId: contest.id,
+                  contestRank: evalRes.contestRank
+                });
+              }
+
               for (const er of evalRes.itemResults) {
                 questionStatusBuffer.push({
                   studentId: st.id,
@@ -834,7 +941,7 @@ async function syncContestYear(req, res, next) {
         } catch (err) {
           statusBuffer.push({ id: st.id, success: false });
         } finally {
-          if (statsBuffer.length >= FLUSH_CHUNK || questionStatusBuffer.length >= FLUSH_CHUNK) {
+          if (statsBuffer.length >= FLUSH_CHUNK || questionStatusBuffer.length >= FLUSH_CHUNK || contestRankBuffer.length >= FLUSH_CHUNK) {
             await flushBuffers();
           }
         }
@@ -918,6 +1025,18 @@ async function exportContestReport(req, res, next) {
     };
 
     // Determine if proctor column should be shown (if any non-4th year student is present)
+    // Fetch contest ranks for export
+    const [ranksRows] = await pool.query(
+      `SELECT student_id, contest_rank FROM student_contest_ranks WHERE question_list_id = ?`,
+      [contest.id]
+    );
+    const exportRankMap = new Map();
+    ranksRows.forEach(r => {
+      if (r.contest_rank !== null && r.contest_rank !== undefined) {
+        exportRankMap.set(r.student_id, parseInt(r.contest_rank, 10));
+      }
+    });
+
     const showProctorColumn = students.some(st => st.year_of_study !== 4);
 
     // Build headers list
@@ -933,7 +1052,7 @@ async function exportContestReport(req, res, next) {
     }
     headers.push(
       'Contest Attended',
-      'Contest Ranking',
+      'Contest Rank',
       'No of Problems Solved in Contest',
       'Contest Easy Solved',
       'Contest Medium Solved',
@@ -997,21 +1116,22 @@ async function exportContestReport(req, res, next) {
         rowObj['Proctor'] = st.year_of_study === 4 ? 'N/A' : (st.proctor_name || 'Unassigned');
       }
 
+      const cRank = exportRankMap.get(st.id);
       rowObj['Contest Attended'] = solvedCount > 0 ? 'Yes' : 'No';
-      rowObj['Contest Ranking'] = st.contest_global_rank ? fmtNum(st.contest_global_rank) : 'N/A';
-      rowObj['No of Problems Solved in Contest'] = solvedCount;
-      rowObj['Contest Easy Solved'] = contestEasySolved;
-      rowObj['Contest Medium Solved'] = contestMediumSolved;
-      rowObj['Contest Hard Solved'] = contestHardSolved;
+      rowObj['Contest Rank'] = (solvedCount > 0 && cRank) ? Number(cRank) : '-';
+      rowObj['No of Problems Solved in Contest'] = Number(solvedCount);
+      rowObj['Contest Easy Solved'] = Number(contestEasySolved);
+      rowObj['Contest Medium Solved'] = Number(contestMediumSolved);
+      rowObj['Contest Hard Solved'] = Number(contestHardSolved);
 
       Object.assign(rowObj, itemSolvedMap);
 
-      rowObj['Contest Rating'] = st.contest_rating != null ? fmtNum(Math.round(Number(st.contest_rating)), '0') : '0';
-      rowObj['Global Ranking'] = (st.contest_global_rank || st.ranking) ? fmtNum(st.contest_global_rank || st.ranking) : 'N/A';
-      rowObj['Total No of Problems Solved'] = fmtNum(st.total_solved || 0, '0');
-      rowObj['No of Easy'] = fmtNum(st.easy_solved || 0, '0');
-      rowObj['No of Medium'] = fmtNum(st.medium_solved || 0, '0');
-      rowObj['No of Hard'] = fmtNum(st.hard_solved || 0, '0');
+      rowObj['Contest Rating'] = st.contest_rating != null ? Math.round(Number(st.contest_rating)) : 0;
+      rowObj['Global Ranking'] = (st.contest_global_rank || st.ranking) ? Number(st.contest_global_rank || st.ranking) : '-';
+      rowObj['Total No of Problems Solved'] = Number(st.total_solved) || 0;
+      rowObj['No of Easy'] = Number(st.easy_solved) || 0;
+      rowObj['No of Medium'] = Number(st.medium_solved) || 0;
+      rowObj['No of Hard'] = Number(st.hard_solved) || 0;
 
       return rowObj;
     });
@@ -1055,6 +1175,11 @@ async function exportContestReport(req, res, next) {
           bottom: { style: 'thin', color: { argb: 'FFE2E8F0' } },
           right: { style: 'thin', color: { argb: 'FFE2E8F0' } }
         };
+
+        // Number formatting: numbers must remain pure numbers, not text
+        if (typeof cell.value === 'number') {
+          cell.numFmt = (colHeader === 'S.No' || /^Q\d+:/i.test(colHeader)) ? '0' : '#,##0';
+        }
 
         // 1. Contest Attended Column: Light Green for 'Yes', Light Red for 'No'
         if (colHeader === 'Contest Attended') {
@@ -1105,9 +1230,9 @@ async function exportContestReport(req, res, next) {
 
     // Add Summary Rows
     const summaryRowsData = [
-      { label: 'Total No of Students', value: students.length, color: 'FFE2E8F0', textColor: 'FF1E293B' },
-      { label: 'No of Students Attended', value: totalAttendedCount, color: 'FFDCFCE7', textColor: 'FF166534' },
-      { label: 'No of Students Not Attended', value: totalNotAttendedCount, color: 'FFFEE2E2', textColor: 'FF991B1B' }
+      { label: 'Total No of Students', value: Number(students.length), color: 'FFE2E8F0', textColor: 'FF1E293B' },
+      { label: 'No of Students Attended', value: Number(totalAttendedCount), color: 'FFDCFCE7', textColor: 'FF166534' },
+      { label: 'No of Students Not Attended', value: Number(totalNotAttendedCount), color: 'FFFEE2E2', textColor: 'FF991B1B' }
     ];
 
     summaryRowsData.forEach((sData) => {
@@ -1133,6 +1258,9 @@ async function exportContestReport(req, res, next) {
       };
 
       valCell.value = sData.value;
+      if (typeof sData.value === 'number') {
+        valCell.numFmt = '#,##0';
+      }
       valCell.font = { name: 'Segoe UI', size: 11, bold: true, color: { argb: sData.textColor } };
       valCell.alignment = { horizontal: 'center', vertical: 'middle' };
       valCell.fill = { type: 'pattern', pattern: 'solid', fgColor: { argb: sData.color } };
@@ -1422,15 +1550,21 @@ async function exportStudentContestReport(req, res, next) {
       { prop: 'Year of Study', val: `Year ${st.year_of_study}` },
       { prop: 'Section', val: st.section || 'A' },
       { prop: 'Proctor Name', val: st.proctor_name || 'Unassigned' },
-      { prop: 'Contest Global Rank', val: st.contest_global_rank ? st.contest_global_rank.toLocaleString() : 'N/A' },
-      { prop: 'Contest Rating', val: st.contest_rating ? Math.round(Number(st.contest_rating)).toLocaleString() : '1500' },
-      { prop: 'Total Solved', val: st.total_solved || 0 },
-      { prop: 'Easy Solved', val: st.easy_solved || 0 },
-      { prop: 'Medium Solved', val: st.medium_solved || 0 },
-      { prop: 'Hard Solved', val: st.hard_solved || 0 }
+      { prop: 'Contest Global Rank', val: (st.contest_global_rank || st.ranking) ? Number(st.contest_global_rank || st.ranking) : '-' },
+      { prop: 'Contest Rating', val: st.contest_rating ? Math.round(Number(st.contest_rating)) : 1500 },
+      { prop: 'Total Solved', val: Number(st.total_solved) || 0 },
+      { prop: 'Easy Solved', val: Number(st.easy_solved) || 0 },
+      { prop: 'Medium Solved', val: Number(st.medium_solved) || 0 },
+      { prop: 'Hard Solved', val: Number(st.hard_solved) || 0 }
     ];
 
-    rows.forEach(r => worksheet.addRow(r));
+    rows.forEach(r => {
+      const addedRow = worksheet.addRow(r);
+      const valCell = addedRow.getCell(2);
+      if (typeof valCell.value === 'number') {
+        valCell.numFmt = '#,##0';
+      }
+    });
 
     const buffer = await workbook.xlsx.writeBuffer();
     res.setHeader('Content-Type', 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet');

@@ -1,7 +1,7 @@
 import React, { useState, useEffect, useMemo } from 'react';
 import { useNavigate } from 'react-router-dom';
 import {
-  Search, Download, ArrowUp, ArrowDown, ArrowUpDown, Filter, X
+  Search, Download, ArrowUp, ArrowDown, ArrowUpDown, Filter, X, Calendar
 } from 'lucide-react';
 import { useAuthStore } from '../../store/authStore';
 import RatingBadge from './RatingBadge';
@@ -9,12 +9,19 @@ import ExcelColumnFilter, { FilterValue } from './ExcelColumnFilter';
 import GlobalSyncButton from './GlobalSyncButton';
 import { studentsApi } from '../../api/client';
 
+export interface DailyBreakdownItem {
+  date: string;
+  solved: number;
+  totalOnDay: number;
+}
+
 export interface StudentRow {
   id: string;
   registerNumber: string;
   name: string;
   year: number;
   section: string;
+  idChangeCount: number;
   proctorName: string;
   leetcodeUsername: string;
   totalSolved: number;
@@ -26,6 +33,8 @@ export interface StudentRow {
   dailySolved: number | null;
   weeklySolved: number;
   monthlySolved: number;
+  rangeSolved: number;
+  dailyBreakdown?: DailyBreakdownItem[];
   status: 'active' | 'attention' | 'inactive';
 }
 
@@ -33,25 +42,12 @@ interface Props {
   year?: 1 | 2 | 3 | 4;
   showAllYears?: boolean;
   onYearChange?: (newYear: 1 | 2 | 3 | 4) => void;
+  departmentId?: number | null;
 }
 
-type SortField =
-  | 'index'
-  | 'registerNumber'
-  | 'name'
-  | 'year'
-  | 'section'
-  | 'proctorName'
-  | 'leetcodeUsername'
-  | 'totalSolved'
-  | 'easySolved'
-  | 'mediumSolved'
-  | 'hardSolved'
-  | 'globalRank'
-  | 'contestRating'
-  | 'dailySolved';
+type SortField = string;
 
-export default function YearStudentsTable({ year, showAllYears = false }: Props) {
+export default function YearStudentsTable({ year, showAllYears = false, departmentId }: Props) {
   const navigate = useNavigate();
   const { token } = useAuthStore();
 
@@ -62,24 +58,113 @@ export default function YearStudentsTable({ year, showAllYears = false }: Props)
   const [searchQuery, setSearchQuery] = useState('');
   const [columnFilters, setColumnFilters] = useState<Record<string, FilterValue | null>>({});
 
+  // Date Range Selector
+  const [datePreset, setDatePreset] = useState<'all' | 'today' | '7d' | '30d' | 'this_month' | 'custom'>('all');
+  const [startDate, setStartDate] = useState<string>('');
+  const [endDate, setEndDate] = useState<string>('');
+  const [serverRangeDates, setServerRangeDates] = useState<string[]>([]);
+  const [earliestTrackingDate, setEarliestTrackingDate] = useState<string>('2026-10-08');
+
   // Sorting
   const [sortField, setSortField] = useState<SortField>('totalSolved');
   const [sortAsc, setSortAsc] = useState<boolean>(false);
+
+  const rangeDates = useMemo(() => {
+    if (!startDate || !endDate) return [];
+    if (serverRangeDates && serverRangeDates.length > 0) return serverRangeDates;
+    const dates: string[] = [];
+    const minDate = earliestTrackingDate || '2026-10-08';
+    const effectiveStart = startDate < minDate ? minDate : startDate;
+    const curr = new Date(effectiveStart + 'T00:00:00');
+    const end = new Date(endDate + 'T00:00:00');
+    while (curr <= end && dates.length <= 60) {
+      dates.push(curr.toISOString().split('T')[0]);
+      curr.setDate(curr.getDate() + 1);
+    }
+    return dates;
+  }, [startDate, endDate, serverRangeDates, earliestTrackingDate]);
 
   const getYearLabel = (y: number) => {
     const map: Record<number, string> = { 1: '1st Year', 2: '2nd Year', 3: '3rd Year', 4: '4th Year' };
     return map[y] || `${y}th Year`;
   };
 
+  const applyPreset = (preset: 'all' | 'today' | '7d' | '30d' | 'this_month' | 'custom') => {
+    setDatePreset(preset);
+    const today = new Date();
+    const todayStr = today.toISOString().split('T')[0];
+
+    if (preset === 'all') {
+      setStartDate('');
+      setEndDate('');
+      setServerRangeDates([]);
+    } else if (preset === 'today') {
+      setStartDate(todayStr);
+      setEndDate(todayStr);
+      setSortField('dailySolved');
+      setSortAsc(false);
+    } else if (preset === '7d') {
+      const d = new Date();
+      d.setDate(d.getDate() - 6);
+      setStartDate(d.toISOString().split('T')[0]);
+      setEndDate(todayStr);
+      setSortField('rangeSolved');
+      setSortAsc(false);
+    } else if (preset === '30d') {
+      const d = new Date();
+      d.setDate(d.getDate() - 29);
+      const thirtyDaysAgo = d.toISOString().split('T')[0];
+      const minDate = earliestTrackingDate || '2026-10-08';
+      const effectiveStart = thirtyDaysAgo < minDate ? minDate : thirtyDaysAgo;
+      setStartDate(effectiveStart);
+      setEndDate(todayStr);
+      setSortField('rangeSolved');
+      setSortAsc(false);
+    } else if (preset === 'this_month') {
+      const firstDay = new Date(today.getFullYear(), today.getMonth(), 1);
+      const firstDayStr = firstDay.toISOString().split('T')[0];
+      const minDate = earliestTrackingDate || '2026-10-08';
+      const effectiveStart = firstDayStr < minDate ? minDate : firstDayStr;
+      setStartDate(effectiveStart);
+      setEndDate(todayStr);
+      setSortField('rangeSolved');
+      setSortAsc(false);
+    } else if (preset === 'custom') {
+      if (!startDate) setStartDate(todayStr);
+      if (!endDate) setEndDate(todayStr);
+      setSortField('rangeSolved');
+      setSortAsc(false);
+    }
+  };
+
   const loadData = async () => {
     setLoading(true);
     try {
-      const params: any = { limit: 500 };
+      const params: any = { limit: 10000 };
       if (year && !showAllYears) {
         params.year = year;
       }
+      if (departmentId !== undefined && departmentId !== null) {
+        params.department_id = departmentId;
+      }
+      if (startDate && endDate) {
+        params.startDate = startDate;
+        params.endDate = endDate;
+        if (sortField === 'rangeSolved') {
+          params.sort = 'range';
+        }
+      }
       const res = await studentsApi.getStudents(params);
       const studentList = res.data?.students || [];
+      if (res.data?.earliestTrackingDate) {
+        setEarliestTrackingDate(res.data.earliestTrackingDate);
+      }
+      if (res.data?.rangeDates) {
+        setServerRangeDates(res.data.rangeDates);
+      }
+      if (res.data?.effectiveStartDate && startDate && startDate < res.data.effectiveStartDate) {
+        setStartDate(res.data.effectiveStartDate);
+      }
 
       const mapped: StudentRow[] = studentList.map((s: any) => ({
         id: String(s.id),
@@ -87,6 +172,7 @@ export default function YearStudentsTable({ year, showAllYears = false }: Props)
         name: s.name || '',
         year: s.year || s.yearOfStudy || 1,
         section: s.section || 'A',
+        idChangeCount: Number(s.idChangeCount) || 0,
         proctorName: s.proctorName || 'Unassigned',
         leetcodeUsername: s.leetcodeUsername || '',
         totalSolved: s.totalSolved || 0,
@@ -98,6 +184,8 @@ export default function YearStudentsTable({ year, showAllYears = false }: Props)
         dailySolved: s.dailySolved != null ? Number(s.dailySolved) : null,
         weeklySolved: s.weeklySolved || 0,
         monthlySolved: s.monthlySolved || 0,
+        rangeSolved: s.rangeSolved || 0,
+        dailyBreakdown: s.dailyBreakdown || [],
         status: s.syncStatus === 'Success' && s.totalSolved > 0 ? 'active' : s.syncStatus === 'Failed' ? 'attention' : 'inactive',
       }));
 
@@ -122,7 +210,7 @@ export default function YearStudentsTable({ year, showAllYears = false }: Props)
     return () => {
       window.removeEventListener('sync-completed', handleSyncComplete);
     };
-  }, [year, showAllYears, token]);
+  }, [year, showAllYears, departmentId, token, startDate, endDate]);
 
   const handleColumnFilterChange = (colId: string, filterVal: FilterValue | null) => {
     setColumnFilters(prev => ({
@@ -208,6 +296,15 @@ export default function YearStudentsTable({ year, showAllYears = false }: Props)
       let valA: any = a[sortField as keyof StudentRow];
       let valB: any = b[sortField as keyof StudentRow];
 
+      if (sortField.startsWith('date_')) {
+        const dKey = sortField.replace('date_', '');
+        valA = a.dailyBreakdown?.find(bd => bd.date === dKey)?.solved ?? 0;
+        valB = b.dailyBreakdown?.find(bd => bd.date === dKey)?.solved ?? 0;
+        if (valA === valB) {
+          return sortAsc ? a.totalSolved - b.totalSolved : b.totalSolved - a.totalSolved;
+        }
+      }
+
       if (sortField === 'index') {
         valA = a.totalSolved;
         valB = b.totalSolved;
@@ -232,6 +329,15 @@ export default function YearStudentsTable({ year, showAllYears = false }: Props)
     return result;
   }, [students, searchQuery, columnFilters, sortField, sortAsc]);
 
+  const formatColDate = (dStr: string) => {
+    const parts = dStr.split('-');
+    if (parts.length !== 3) return { dayName: '', monthDay: dStr };
+    const d = new Date(Number(parts[0]), Number(parts[1]) - 1, Number(parts[2]));
+    const dayName = d.toLocaleDateString('en-US', { weekday: 'short' });
+    const monthDay = d.toLocaleDateString('en-US', { month: 'short', day: 'numeric' });
+    return { dayName, monthDay };
+  };
+
   const activeFilterCount = useMemo(() => {
     let count = Object.values(columnFilters).filter(Boolean).length;
     if (searchQuery.trim()) count++;
@@ -250,12 +356,13 @@ export default function YearStudentsTable({ year, showAllYears = false }: Props)
   const exportToCSV = () => {
     if (processedStudents.length === 0) return;
 
-    const headers = [
+    const baseHeaders = [
       'S.No',
       'Register Number',
       'Student Name',
       'Year',
       'Section',
+      'ID Changes',
       'Proctor',
       'LeetCode Username',
       'Total Solved',
@@ -263,26 +370,50 @@ export default function YearStudentsTable({ year, showAllYears = false }: Props)
       'Medium Solved',
       'Hard Solved',
       'Global Rank',
-      'Contest Rating',
-      'Daily Solved'
+      'Contest Rating'
     ];
 
-    const rows = processedStudents.map((s, idx) => [
-      idx + 1,
-      `"${s.registerNumber}"`,
-      `"${s.name}"`,
-      `"${getYearLabel(s.year)}"`,
-      `"${s.section}"`,
-      `"${s.proctorName}"`,
-      `"${s.leetcodeUsername}"`,
-      s.totalSolved,
-      s.easySolved,
-      s.mediumSolved,
-      s.hardSolved,
-      s.globalRank ? s.globalRank : 'Unranked',
-      s.contestRating,
-      s.dailySolved
-    ]);
+    const rangeHeaderCols: string[] = [];
+    if (startDate && endDate) {
+      rangeDates.forEach(d => {
+        rangeHeaderCols.push(`${d} Solved`);
+        rangeHeaderCols.push(`${d} Total`);
+      });
+      rangeHeaderCols.push('Range Solved');
+    }
+
+    const headers = [...baseHeaders, ...rangeHeaderCols, 'Today'];
+
+    const rows = processedStudents.map((s, idx) => {
+      const baseRow = [
+        idx + 1,
+        `"${s.registerNumber}"`,
+        `"${s.name}"`,
+        `"${getYearLabel(s.year)}"`,
+        `"${s.section}"`,
+        s.idChangeCount,
+        `"${s.proctorName}"`,
+        `"${s.leetcodeUsername}"`,
+        s.totalSolved,
+        s.easySolved,
+        s.mediumSolved,
+        s.hardSolved,
+        s.globalRank ? s.globalRank : 'Unranked',
+        s.contestRating
+      ];
+
+      const rangeRowCols: (string | number)[] = [];
+      if (startDate && endDate) {
+        rangeDates.forEach(d => {
+          const item = s.dailyBreakdown?.find(b => b.date === d);
+          rangeRowCols.push(item?.solved || 0);
+          rangeRowCols.push(item?.totalOnDay != null ? item.totalOnDay : s.totalSolved);
+        });
+        rangeRowCols.push(s.rangeSolved);
+      }
+
+      return [...baseRow, ...rangeRowCols, s.dailySolved != null ? s.dailySolved : 0];
+    });
 
     const csvContent = 'data:text/csv;charset=utf-8,' + [headers.join(','), ...rows.map(e => e.join(','))].join('\n');
     const encodedUri = encodeURI(csvContent);
@@ -363,6 +494,73 @@ export default function YearStudentsTable({ year, showAllYears = false }: Props)
 
       {/* ── Main Student Table Container (Fits smoothly in single slide view) ── */}
       <div className="rounded-xl card overflow-hidden">
+        {/* Date Range Selector Toolbar */}
+        <div className="flex flex-wrap items-center justify-between border-b border-[#E5E7EB] px-3.5 py-2 gap-2 bg-[#F5F7FA]">
+          <div className="flex items-center gap-1.5 overflow-x-auto text-xs font-semibold">
+            <span className="text-[#6B7280] mr-1 flex items-center gap-1">
+              <Calendar size={13} /> Time Horizon:
+            </span>
+            {(['all', 'today', '7d', '30d', 'this_month', 'custom'] as const).map(p => (
+              <button
+                key={p}
+                onClick={() => applyPreset(p)}
+                className={`px-2.5 py-1 rounded-md transition-all border ${
+                  datePreset === p
+                    ? 'bg-[#1F2933] text-white border-[#1F2933]'
+                    : 'bg-white text-[#4B5563] border-[#D1D5DB] hover:bg-[#F3F4F6]'
+                }`}
+              >
+                {p === 'all' && 'All Time'}
+                {p === 'today' && 'Today'}
+                {p === '7d' && 'Last 7 Days'}
+                {p === '30d' && 'Last 30 Days'}
+                {p === 'this_month' && 'This Month'}
+                {p === 'custom' && 'Custom Date Range'}
+              </button>
+            ))}
+          </div>
+
+          {(datePreset === 'custom' || (startDate && endDate)) && (
+            <div className="flex items-center gap-2 bg-white px-2.5 py-1 rounded-md border border-[#D1D5DB] text-xs">
+              <span className="text-[#6B7280] font-medium">From:</span>
+              <input
+                type="date"
+                min={earliestTrackingDate || '2026-10-08'}
+                max={endDate || undefined}
+                value={startDate}
+                onChange={e => {
+                  const val = e.target.value;
+                  const minDate = earliestTrackingDate || '2026-10-08';
+                  const effectiveVal = (val && val < minDate) ? minDate : val;
+                  setStartDate(effectiveVal);
+                  setDatePreset('custom');
+                  setSortField('rangeSolved');
+                }}
+                className="border border-[#E5E7EB] rounded px-1.5 py-0.5 text-xs outline-none"
+              />
+              <span className="text-[#6B7280] font-medium">To:</span>
+              <input
+                type="date"
+                min={startDate || earliestTrackingDate || '2026-10-08'}
+                value={endDate}
+                onChange={e => {
+                  setEndDate(e.target.value);
+                  setDatePreset('custom');
+                  setSortField('rangeSolved');
+                }}
+                className="border border-[#E5E7EB] rounded px-1.5 py-0.5 text-xs outline-none"
+              />
+              {startDate && endDate && (
+                <span className="ml-1 text-[11px] font-bold text-emerald-700 bg-emerald-50 px-2 py-0.5 rounded-full border border-emerald-200">
+                  {datePreset === '30d' && startDate === (earliestTrackingDate || '2026-10-08')
+                    ? `Tracking History (${rangeDates.length} Days Available)`
+                    : `Active Range (${rangeDates.length} Days)`}
+                </span>
+              )}
+            </div>
+          )}
+        </div>
+
         {/* Controls Bar */}
         <div className="flex flex-col sm:flex-row items-center justify-between border-b border-[#E5E7EB] px-3.5 py-2.5 gap-3 bg-[#FAFAFA]">
           <div className="flex items-center gap-2 w-full sm:w-auto">
@@ -470,6 +668,13 @@ export default function YearStudentsTable({ year, showAllYears = false }: Props)
                   </div>
                 </th>
 
+                {/* ID Changes */}
+                <th className="py-2 px-2 text-center" title="Total LeetCode account ID changes">
+                  <span onClick={() => handleSort('idChangeCount')} className="cursor-pointer select-none group">
+                    ID CHANGES {renderSortIcon('idChangeCount')}
+                  </span>
+                </th>
+
                 {/* Proctor — WITH EXCEL FILTER */}
                 <th className="py-2 px-2">
                   <div className="flex items-center justify-between">
@@ -513,6 +718,45 @@ export default function YearStudentsTable({ year, showAllYears = false }: Props)
                   </span>
                 </th>
 
+                {/* Daily Breakdown Columns for selected range */}
+                {startDate && endDate && rangeDates.map(dStr => {
+                  const { dayName, monthDay } = formatColDate(dStr);
+                  const isSorted = sortField === `date_${dStr}`;
+                  return (
+                    <th
+                      key={dStr}
+                      className={`py-2 px-1.5 text-center min-w-[70px] border-l border-[#E5E7EB] ${
+                        isSorted ? 'bg-[#FEF3C7]' : 'bg-[#F0FDF4]'
+                      }`}
+                    >
+                      <div
+                        onClick={() => handleSort(`date_${dStr}`)}
+                        className="cursor-pointer select-none group flex flex-col items-center justify-center"
+                        title={`Sort by solved on ${dStr}`}
+                      >
+                        <span className="text-[9px] font-semibold text-emerald-800 uppercase block leading-none mb-0.5">
+                          {dayName}
+                        </span>
+                        <span className="font-extrabold text-[#1F2933] text-[10px] block whitespace-nowrap leading-tight">
+                          {monthDay} {renderSortIcon(`date_${dStr}`)}
+                        </span>
+                        <span className="text-[8.5px] text-[#6B7280] font-normal block leading-none mt-0.5">
+                          +slv | tot
+                        </span>
+                      </div>
+                    </th>
+                  );
+                })}
+
+                {/* Range Solved Total (if date range is selected) */}
+                {startDate && endDate && (
+                  <th className="py-2 px-2 text-right bg-[#ECFDF5] border-l border-[#A7F3D0] min-w-[85px]">
+                    <span onClick={() => handleSort('rangeSolved')} className="cursor-pointer select-none group text-emerald-900 font-extrabold">
+                      RANGE TOTAL {renderSortIcon('rangeSolved')}
+                    </span>
+                  </th>
+                )}
+
                 {/* Today */}
                 <th className="py-2 px-2 text-right bg-[#FDF8EC]">
                   <span onClick={() => handleSort('dailySolved')} className="cursor-pointer select-none group">
@@ -525,7 +769,10 @@ export default function YearStudentsTable({ year, showAllYears = false }: Props)
             <tbody className="divide-y divide-[#E5E7EB] text-xs">
               {processedStudents.length === 0 ? (
                 <tr>
-                  <td colSpan={showAllYears ? 11 : 10} className="text-center py-10 text-[#6B7280]">
+                  <td
+                    colSpan={(showAllYears ? 1 : 0) + 11 + (startDate && endDate ? (rangeDates.length + 1) : 0)}
+                    className="text-center py-10 text-[#6B7280]"
+                  >
                     <p className="font-semibold text-sm">No matching students found</p>
                     <p className="text-xs mt-0.5">Try adjusting your search query or section/proctor filters.</p>
                     {activeFilterCount > 0 && (
@@ -595,6 +842,24 @@ export default function YearStudentsTable({ year, showAllYears = false }: Props)
                       </span>
                     </td>
 
+                    {/* ID Changes */}
+                    <td
+                      className="py-2 px-2 text-center"
+                      onClick={(e) => {
+                        e.stopPropagation();
+                        navigate(`/hod/student/${s.id}#id-change-history`);
+                      }}
+                      title={`${s.idChangeCount} LeetCode ID change(s) — click to view log`}
+                    >
+                      {s.idChangeCount > 0 ? (
+                        <span className="px-2 py-0.5 rounded-full font-bold text-[10.5px] bg-[#FDF8EC] text-[#C58A22] border border-[#C58A22]/30">
+                          {s.idChangeCount}
+                        </span>
+                      ) : (
+                        <span className="text-[#9CA3AF] font-medium text-[11px]">0</span>
+                      )}
+                    </td>
+
                     {/* Proctor */}
                     <td className="py-2 px-2 text-[#4B5563] text-[11.5px]">
                       <div className="truncate max-w-[130px]" title={s.proctorName}>{s.proctorName}</div>
@@ -633,6 +898,42 @@ export default function YearStudentsTable({ year, showAllYears = false }: Props)
                     <td className="py-2 px-2 text-center">
                       <RatingBadge rating={s.contestRating} showLabel={false} size="sm" />
                     </td>
+
+                    {/* Daily Breakdown Cells for selected range */}
+                    {startDate && endDate && rangeDates.map(dStr => {
+                      const item = s.dailyBreakdown?.find(b => b.date === dStr);
+                      const solved = item?.solved || 0;
+                      const totalOnDay = item?.totalOnDay != null ? item.totalOnDay : s.totalSolved;
+
+                      return (
+                        <td
+                          key={dStr}
+                          className="py-1.5 px-1.5 text-center border-l border-[#E5E7EB] bg-[#FDFDFD]"
+                        >
+                          <div className="flex flex-col items-center justify-center leading-tight">
+                            {solved > 0 ? (
+                              <span className="text-[#15803D] bg-[#DCFCE7] px-1.5 py-0.5 rounded-full font-extrabold text-[10.5px]">
+                                +{solved}
+                              </span>
+                            ) : (
+                              <span className="text-[#9CA3AF] text-[10.5px] font-medium">0</span>
+                            )}
+                            <span className="text-[9px] text-[#6B7280] font-mono mt-0.5" title={`Total solved up to ${dStr}: ${totalOnDay}`}>
+                              tot: {totalOnDay}
+                            </span>
+                          </div>
+                        </td>
+                      );
+                    })}
+
+                    {/* Range Solved (if date range is selected) */}
+                    {startDate && endDate && (
+                      <td className="py-2 px-2 text-right font-bold bg-[#F0FDF4] border-l border-[#DCFCE7]">
+                        <span className="text-emerald-800 bg-emerald-100 px-2 py-0.5 rounded-full font-extrabold text-xs">
+                          +{s.rangeSolved}
+                        </span>
+                      </td>
+                    )}
 
                     {/* Today */}
                     <td className="py-2 px-2 text-right font-bold bg-[#FDF8EC]">

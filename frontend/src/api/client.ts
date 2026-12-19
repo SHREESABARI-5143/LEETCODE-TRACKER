@@ -120,8 +120,10 @@ export const reportsApi = {
     return request(`/api/reports/year-wise${query}`);
   },
   getDepartmentComparison: () => request('/api/reports/department-comparison'),
-  getDailyPerformers: (period = 'today') =>
-    request(`/api/reports/daily-performers?period=${encodeURIComponent(period)}`),
+  getDailyPerformers: (period = 'today', params?: any) => {
+    const queryParams = new URLSearchParams({ period, ...(params || {}) }).toString();
+    return request(`/api/reports/daily-performers?${queryParams}`);
+  },
   getExportUrl: () => '/api/reports/export',
 };
 
@@ -196,8 +198,9 @@ export const studentsApi = {
   ) => {
     const { year, onProgress, pollIntervalMs = 800, timeoutMs = 120_000 } = options || {};
 
-    // 1. Launch background sync
-    const initRes = await request('/api/students/sync-all', {
+    // 1. Launch background sync for specific year or all
+    const query = year ? `?year=${year}` : '';
+    const initRes = await request(`/api/students/sync-all${query}`, {
       method: 'POST',
       body: year ? JSON.stringify({ year }) : undefined,
     });
@@ -295,8 +298,8 @@ export const departmentsApi = {
       method: 'PUT',
       body: JSON.stringify(data),
     }),
-  delete: (id: string | number) =>
-    request(`/api/departments/${id}`, {
+  delete: (id: string | number, force = false) =>
+    request(`/api/departments/${id}${force ? '?force=true' : ''}`, {
       method: 'DELETE',
     }),
 };

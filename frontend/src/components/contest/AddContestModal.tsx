@@ -1,4 +1,4 @@
-import React, { useState, useEffect, useCallback } from 'react';
+import React, { useState, useEffect, useCallback, useRef } from 'react';
 import {
   X,
   Sparkles,
@@ -43,14 +43,33 @@ interface AddContestModalProps {
   isOpen: boolean;
   onClose: () => void;
   onContestCreated: (newContestSlug: string) => void;
+  contestToEdit?: {
+    contestName?: string;
+    name?: string;
+    contestNumber?: number | null;
+    contestType?: 'weekly' | 'biweekly';
+    startTime?: string;
+    created_at?: string;
+    problems?: Array<{
+      orderNum?: number;
+      title?: string;
+      input_title?: string;
+      slug?: string;
+      resolved_slug?: string;
+      difficulty?: 'Easy' | 'Medium' | 'Hard';
+    }>;
+  } | null;
 }
 
 export default function AddContestModal({
   isOpen,
   onClose,
   onContestCreated,
+  contestToEdit,
 }: AddContestModalProps) {
   const { token } = useAuthStore();
+  const panelRef = useRef<HTMLDivElement>(null);
+  const nameInputRef = useRef<HTMLInputElement>(null);
 
   const [mode, setMode] = useState<'auto' | 'manual'>('auto');
   const [loadingUpcoming, setLoadingUpcoming] = useState(false);
@@ -107,9 +126,48 @@ export default function AddContestModal({
   useEffect(() => {
     if (isOpen) {
       setFormError('');
-      fetchUpcoming();
+
+      // Auto-scroll page smoothly to form panel position when opened & focus input
+      setTimeout(() => {
+        panelRef.current?.scrollIntoView({ behavior: 'smooth', block: 'start' });
+        nameInputRef.current?.focus();
+      }, 100);
+
+      if (contestToEdit) {
+        setMode('manual');
+        const cName = contestToEdit.contestName || contestToEdit.name || '';
+        setContestName(cName);
+        setContestNumber(contestToEdit.contestNumber ? String(contestToEdit.contestNumber) : '');
+        setContestType(contestToEdit.contestType || 'weekly');
+
+        const dateStr = contestToEdit.startTime || contestToEdit.created_at;
+        if (dateStr) {
+          const dt = new Date(dateStr);
+          if (!isNaN(dt.getTime())) {
+            setContestDate(dt.toISOString().split('T')[0]);
+            const hh = String(dt.getHours()).padStart(2, '0');
+            const mm = String(dt.getMinutes()).padStart(2, '0');
+            setContestTime(`${hh}:${mm}`);
+          }
+        }
+
+        if (contestToEdit.problems && contestToEdit.problems.length > 0) {
+          const mapped = contestToEdit.problems.map((p, idx) => ({
+            id: String(idx + 1),
+            orderNum: idx + 1,
+            title: p.title || p.input_title || '',
+            slug: p.slug || p.resolved_slug || '',
+            difficulty: (p.difficulty as any) || (idx === 0 ? 'Easy' : idx === 3 ? 'Hard' : 'Medium'),
+            verified: true,
+          }));
+          setQuestions(mapped);
+        }
+      } else {
+        setMode('auto');
+        fetchUpcoming();
+      }
     }
-  }, [isOpen, fetchUpcoming]);
+  }, [isOpen, contestToEdit, fetchUpcoming]);
 
   // Real-time verification of question title -> slug & difficulty
   const verifyQuestionRow = async (rowId: string, titleInput: string) => {
@@ -261,31 +319,43 @@ export default function AddContestModal({
   if (!isOpen) return null;
 
   return (
-    <div className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-black/50 animate-fade-in">
-      <div className="bg-white text-[#1F2933] rounded-2xl border border-[#E5E7EB] shadow-2xl w-full max-w-xl max-h-[92vh] flex flex-col overflow-hidden">
-        {/* Modal Header */}
-        <div className="px-5 py-3 border-b border-[#E5E7EB] flex items-center justify-between bg-[#FAFAF9]">
-          <div className="flex items-center gap-2.5">
-            <div className="w-9 h-9 rounded-xl bg-[#F5F1E8] border border-[#C58A22]/30 flex items-center justify-center text-[#C58A22]">
-              <Trophy size={18} />
-            </div>
-            <div>
-              <h2 className="text-lg font-bold tracking-tight text-[#1F2933]">Create New Contest</h2>
-              <p className="text-xs text-[#6B7280]">
-                Automatic LeetCode contest detection & problem verification
-              </p>
-            </div>
+    <div
+      ref={panelRef}
+      className="w-full bg-white text-[#1F2933] rounded-2xl border-2 border-[#C58A22] ring-4 ring-[#C58A22]/20 shadow-xl p-6 mb-6 animate-fade-in relative transition-all duration-300"
+    >
+      {/* Top Section Header */}
+      <div className="pb-4 mb-4 border-b border-[#E5E7EB] flex items-center justify-between">
+        <div className="flex items-center gap-3">
+          <div className="w-10 h-10 rounded-xl bg-[#F5F1E8] border border-[#C58A22]/30 flex items-center justify-center text-[#C58A22]">
+            <Trophy size={20} />
           </div>
-          <button
-            onClick={onClose}
-            className="w-8 h-8 rounded-lg flex items-center justify-center text-[#6B7280] hover:text-[#1F2933] hover:bg-[#F3F4F6] transition-colors"
-          >
-            <X size={18} />
-          </button>
+          <div>
+            <div className="flex items-center gap-2">
+              <h2 className="text-xl font-bold tracking-tight text-[#1F2933]">
+                {contestToEdit ? 'Edit Contest & Questions' : 'Create New Contest'}
+              </h2>
+              <span className="px-2.5 py-0.5 rounded-full bg-[#C58A22] text-white font-extrabold text-[10px] tracking-wider uppercase shadow-sm flex items-center gap-1 animate-pulse">
+                <Edit3 size={11} /> {contestToEdit ? 'Editing Active' : 'Form Active'}
+              </span>
+            </div>
+            <p className="text-xs text-[#6B7280]">
+              {contestToEdit
+                ? 'Update problem titles, slugs, or difficulties below'
+                : 'Automatic LeetCode contest detection & problem verification'}
+            </p>
+          </div>
         </div>
+        <button
+          onClick={onClose}
+          type="button"
+          className="px-3.5 py-1.5 rounded-xl border border-[#E5E7EB] bg-[#FAFAF9] hover:bg-gray-100 text-[#6B7280] hover:text-[#1F2933] text-xs font-bold transition-all flex items-center gap-1.5 cursor-pointer shadow-sm"
+        >
+          <X size={15} /> Close Form
+        </button>
+      </div>
 
-        {/* Modal Content */}
-        <form onSubmit={handleSubmit} className="flex-1 overflow-y-auto px-5 py-4 space-y-4">
+      {/* Form Content */}
+      <form onSubmit={handleSubmit} className="space-y-4">
           {/* Mode Switcher */}
           <div className="flex items-center justify-between bg-[#F3F4F6] p-1.5 rounded-xl border border-[#E5E7EB]">
             <button
@@ -367,11 +437,12 @@ export default function AddContestModal({
                 Contest Name <span className="text-[#C58A22]">*</span>
               </label>
               <input
+                ref={nameInputRef}
                 type="text"
                 value={contestName}
                 onChange={(e) => setContestName(e.target.value)}
                 placeholder="e.g. Weekly Contest 519"
-                className="w-full px-3.5 py-2.5 rounded-xl bg-white border border-[#E5E7EB] text-[#1F2933] text-sm focus:outline-none focus:border-[#C58A22] focus:ring-1 focus:ring-[#C58A22] transition-all placeholder:text-[#9CA3AF]"
+                className="w-full px-3.5 py-2.5 rounded-xl bg-white border border-[#E5E7EB] text-[#1F2933] text-sm focus:outline-none focus:border-[#C58A22] focus:ring-2 focus:ring-[#C58A22]/30 transition-all placeholder:text-[#9CA3AF]"
                 required
               />
             </div>
@@ -518,15 +589,13 @@ export default function AddContestModal({
               <AlertTriangle size={15} /> {formError}
             </div>
           )}
-        </form>
-
-        {/* Modal Footer */}
-        <div className="px-6 py-4 border-t border-[#E5E7EB] flex items-center justify-end gap-3 bg-[#FAFAF9]">
+        {/* Form Footer Actions */}
+        <div className="pt-4 border-t border-[#E5E7EB] flex items-center justify-end gap-3">
           <button
             type="button"
             onClick={onClose}
             disabled={submitting}
-            className="px-4 py-2 rounded-xl border border-[#E5E7EB] bg-white hover:bg-[#F9FAFB] text-[#374151] text-xs font-semibold transition-colors shadow-sm"
+            className="px-4 py-2 rounded-xl border border-[#E5E7EB] bg-white hover:bg-[#F9FAFB] text-[#374151] text-xs font-semibold transition-colors shadow-sm cursor-pointer"
           >
             Cancel
           </button>
@@ -534,18 +603,18 @@ export default function AddContestModal({
             type="button"
             onClick={handleSubmit}
             disabled={submitting}
-            className="px-5 py-2 rounded-xl bg-[#C58A22] hover:bg-[#A8741C] text-white text-xs font-bold shadow-md shadow-[#C58A22]/20 flex items-center gap-2 transition-all"
+            className="px-5 py-2 rounded-xl bg-[#C58A22] hover:bg-[#A8741C] text-white text-xs font-bold shadow-md shadow-[#C58A22]/20 flex items-center gap-2 transition-all cursor-pointer"
           >
             {submitting ? (
               <>
-                <Loader2 size={14} className="animate-spin" /> Creating Contest...
+                <Loader2 size={14} className="animate-spin" /> {contestToEdit ? 'Saving Changes...' : 'Creating Contest...'}
               </>
             ) : (
-              <>Create Contest</>
+              <>{contestToEdit ? 'Save Changes' : 'Create Contest'}</>
             )}
           </button>
         </div>
-      </div>
+      </form>
     </div>
   );
 }

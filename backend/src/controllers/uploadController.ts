@@ -4,6 +4,7 @@ const pool = require('../config/db');
 const excelService = require('../services/excelService');
 
 const { normalizeProctorName, fuzzyMatchProctor } = require('../utils/nameNormalizer');
+const idHistoryService = require('../services/idHistoryService');
 
 async function uploadStudents(req, res, next) {
   if (!req.file) {
@@ -25,7 +26,7 @@ async function uploadStudents(req, res, next) {
       const conn = await pool.getConnection();
       try {
         // Fetch proctors and their aliases
-        const [proctors] = await conn.query(`SELECT id, full_name, normalized_name, department FROM proctors WHERE is_active = 1`);
+        const [proctors] = await conn.query(`SELECT id, full_name, normalized_name, department FROM proctors WHERE is_active = true`);
         dbProctors = proctors;
         const [dbAliases] = await conn.query(`SELECT proctor_id, alias_normalized FROM proctor_aliases`);
         
@@ -94,33 +95,36 @@ async function commitUpload(req, res, next) {
     await conn.beginTransaction();
     const uploadedBy = req.user?.id || null;
 
+    // Build proctor lookup list with aliases for fuzzy matching
+    const [dbProctors] = await conn.query(`SELECT id, full_name, normalized_name, department FROM proctors WHERE is_active = true`);
+    const [dbAliases] = await conn.query(`SELECT proctor_id, alias_normalized FROM proctor_aliases`);
+    const proctorsList = dbProctors.map(p => {
+      const aliases = dbAliases.filter(a => a.proctor_id === p.id).map(a => a.alias_normalized);
+      return { ...p, aliases: [p.normalized_name, ...aliases] };
+    });
+
     // Cache created proctors in transaction to avoid duplicate creations
     const createdProctors = new Map();
 
     for (const student of allStudents) {
       try {
         let finalProctorId = student.proctor_id && student.proctor_id !== 'AUTO_CREATE' ? Number(student.proctor_id) : null;
+        const nameToMatch = student.raw_proctor_name || student.proctor_name;
 
-        // Auto-create proctor if raw_proctor_name is present and no proctor_id assigned, or autoCreateProctors is true
-        if (!finalProctorId && student.raw_proctor_name) {
-          const rawNameClean = String(student.raw_proctor_name).trim();
+        // Attempt fuzzy matching if no proctor_id is assigned
+        if (!finalProctorId && nameToMatch) {
+          const rawNameClean = String(nameToMatch).trim();
           const normName = normalizeProctorName(rawNameClean);
 
           if (normName) {
             if (createdProctors.has(normName)) {
               finalProctorId = createdProctors.get(normName);
             } else {
-              // Check if proctor already exists by normalized name or alias
-              const [existingProctors] = await conn.query(
-                `SELECT p.id FROM proctors p
-                 LEFT JOIN proctor_aliases pa ON pa.proctor_id = p.id
-                 WHERE (p.normalized_name = ? OR pa.alias_normalized = ?) AND p.is_active = 1`,
-                [normName, normName]
-              );
+              const matched = proctorsList.find(p => fuzzyMatchProctor(normName, p.aliases));
 
-              if (existingProctors.length > 0) {
-                finalProctorId = existingProctors[0].id;
-              } else if (autoCreateProctors || student.proctor_id === 'AUTO_CREATE' || true) {
+              if (matched) {
+                finalProctorId = matched.id;
+              } else if (autoCreateProctors || student.proctor_id === 'AUTO_CREATE') {
                 // Auto create missing proctor
                 let emailName = normName || 'proctor';
                 let email = `${emailName}@svec.edu.in`;
@@ -134,20 +138,20 @@ async function commitUpload(req, res, next) {
 
                 const defaultPassHash = await bcrypt.hash('Proctor@123', 10);
                 const [insertUser] = await conn.query(
-                  `INSERT INTO users (name, email, password_hash, role, is_active, created_at) VALUES (?, ?, ?, 'PROCTOR', TRUE, NOW())`,
+                  `INSERT INTO users (name, email, password_hash, role, is_active, created_at) VALUES (?, ?, ?, 'PROCTOR', TRUE, CURRENT_TIMESTAMP)`,
                   [rawNameClean, email, defaultPassHash]
                 );
                 const userId = insertUser.insertId;
 
                 const [insertProctor] = await conn.query(
                   `INSERT INTO proctors (user_id, full_name, normalized_name, designation, department, is_active, created_at)
-                   VALUES (?, ?, ?, 'Faculty Proctor', 'CSE', TRUE, NOW())`,
+                   VALUES (?, ?, ?, 'Faculty Proctor', 'CSE', TRUE, CURRENT_TIMESTAMP)`,
                   [userId, rawNameClean, normName]
                 );
                 finalProctorId = insertProctor.insertId;
 
                 await conn.query(
-                  `INSERT IGNORE INTO proctor_aliases (proctor_id, alias_normalized) VALUES (?, ?)`,
+                  `INSERT INTO proctor_aliases (proctor_id, alias_normalized) VALUES (?, ?) ON CONFLICT (alias_normalized) DO NOTHING`,
                   [finalProctorId, normName]
                 );
               }
@@ -159,27 +163,49 @@ async function commitUpload(req, res, next) {
           }
         }
 
+        const studentSection = student.section || 'A';
+        const [existingStudentRows] = await conn.query(
+          'SELECT id, leetcode_username, profile_link FROM students WHERE roll_number = ? LIMIT 1',
+          [student.roll_number]
+        );
+        const existingStudent = existingStudentRows[0] || null;
+
         const [insertResult] = await conn.query(
           `INSERT INTO students 
-            (roll_number, name, year_of_study, placement_status, leetcode_username, profile_link, department_id, sync_status, proctor_id, created_at)
-           VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, NOW())
-           ON DUPLICATE KEY UPDATE
-            name = VALUES(name),
-            year_of_study = VALUES(year_of_study),
-            placement_status = VALUES(placement_status),
-            leetcode_username = VALUES(leetcode_username),
-            profile_link = VALUES(profile_link),
-            proctor_id = COALESCE(VALUES(proctor_id), proctor_id),
-            department_id = COALESCE(VALUES(department_id), department_id)`,
-          [student.roll_number, student.name, student.year_of_study, student.placement_status, student.leetcode_username, student.profile_link, targetDeptId, student.sync_status, finalProctorId]
+            (roll_number, name, year_of_study, section, placement_status, leetcode_username, profile_link, department_id, sync_status, proctor_id, created_at)
+           VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, CURRENT_TIMESTAMP)
+           ON CONFLICT (roll_number) DO UPDATE SET
+            name = EXCLUDED.name,
+            year_of_study = EXCLUDED.year_of_study,
+            section = EXCLUDED.section,
+            placement_status = EXCLUDED.placement_status,
+            leetcode_username = EXCLUDED.leetcode_username,
+            profile_link = EXCLUDED.profile_link,
+            proctor_id = COALESCE(EXCLUDED.proctor_id, students.proctor_id),
+            department_id = COALESCE(EXCLUDED.department_id, students.department_id)
+           RETURNING id`,
+          [student.roll_number, student.name, student.year_of_study, studentSection, student.placement_status, student.leetcode_username, student.profile_link, targetDeptId, student.sync_status, finalProctorId]
         );
 
-        const studentId = insertResult.insertId || (await conn.query('SELECT id FROM students WHERE roll_number = ?', [student.roll_number]))[0][0]?.id;
+        const studentId = insertResult[0]?.id || (await conn.query('SELECT id FROM students WHERE roll_number = ?', [student.roll_number]))[0][0]?.id;
+
+        if (studentId && existingStudent) {
+          await idHistoryService.recordLeetcodeIdChange(conn, {
+            studentId,
+            oldUsername: existingStudent.leetcode_username,
+            newUsername: student.leetcode_username,
+            oldProfileLink: existingStudent.profile_link,
+            newProfileLink: student.profile_link,
+            changedBy: uploadedBy || null,
+            source: 'excel_import',
+          });
+        }
 
         if (studentId) {
           await conn.query(
-            `INSERT IGNORE INTO leetcode_stats (student_id, total_solved, easy_solved, medium_solved, hard_solved, updated_at)
-             VALUES (?, 0, 0, 0, 0, NOW())`,
+            `INSERT INTO leetcode_stats (student_id, total_solved, easy_solved, medium_solved, hard_solved, updated_at)
+             VALUES (?, 0, 0, 0, 0, CURRENT_TIMESTAMP)
+             ON CONFLICT (student_id) DO NOTHING`,
             [studentId]
           );
         }
@@ -187,7 +213,7 @@ async function commitUpload(req, res, next) {
         // If this came from unmatched and they assigned a proctor, save the alias
         if (student.raw_proctor_name && finalProctorId) {
             const norm = normalizeProctorName(student.raw_proctor_name);
-            await conn.query(`INSERT IGNORE INTO proctor_aliases (proctor_id, alias_normalized) VALUES (?, ?)`, [finalProctorId, norm]);
+            await conn.query(`INSERT INTO proctor_aliases (proctor_id, alias_normalized) VALUES (?, ?) ON CONFLICT (alias_normalized) DO NOTHING`, [finalProctorId, norm]);
         }
 
         successfulCount++;

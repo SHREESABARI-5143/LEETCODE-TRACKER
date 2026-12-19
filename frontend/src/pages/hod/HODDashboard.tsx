@@ -16,6 +16,8 @@ import YearStudentsTable from '../../components/ui/YearStudentsTable';
 import { formatNumber } from '../../utils/helpers';
 import { toast } from 'react-hot-toast';
 
+import SyncProgressModal, { SyncProgressState } from '../../components/ui/SyncProgressModal';
+
 const CustomTooltip = ({ active, payload, label }: any) => {
   if (!active || !payload?.length) return null;
   return (
@@ -30,13 +32,35 @@ const CustomTooltip = ({ active, payload, label }: any) => {
   );
 };
 
-export default function HODDashboard() {
+interface HODDashboardProps {
+  departmentId?: number | null;
+  departmentName?: string | null;
+  departmentCode?: string | null;
+}
+
+export default function HODDashboard({
+  departmentId,
+  departmentName,
+  departmentCode,
+}: HODDashboardProps = {}) {
   const navigate = useNavigate();
   const { user, institution } = useAuthStore();
   const [yearFilter, setYearFilter] = useState<number>(0);
   const [period, setPeriod] = useState('today');
   const [isRefreshing, setIsRefreshing] = useState(false);
   const [isAnalysing, setIsAnalysing] = useState(false);
+
+  const [modalProgress, setModalProgress] = useState<SyncProgressState>({
+    isOpen: false,
+    title: 'LeetCode Analytics Sync',
+    completed: 0,
+    total: 0,
+    progressPercentage: 0,
+    successful: 0,
+    failed: 0,
+    elapsedTimeMs: 0,
+    isFinished: false,
+  });
 
   // Live data states
   const [overallStats, setOverallStats] = useState({
@@ -70,11 +94,16 @@ export default function HODDashboard() {
   const fetchDashboardData = async () => {
     try {
       setIsRefreshing(true);
+      const params: any = {};
+      if (departmentId !== undefined && departmentId !== null) {
+        params.department_id = departmentId;
+      }
+
       const [overallRes, yearRes, perfRes, studRes] = await Promise.all([
-        reportsApi.getOverall(),
-        reportsApi.getYearWise(),
-        reportsApi.getDailyPerformers(period),
-        studentsApi.getStudents({ limit: 10, sync_status: 'Failed' })
+        reportsApi.getOverall(params),
+        reportsApi.getYearWise(params),
+        reportsApi.getDailyPerformers(period, params),
+        studentsApi.getStudents({ limit: 10, sync_status: 'Failed', ...params })
       ]);
 
       if (overallRes.data) setOverallStats(overallRes.data);
@@ -90,28 +119,62 @@ export default function HODDashboard() {
 
   useEffect(() => {
     fetchDashboardData();
-  }, [period]);
+  }, [period, departmentId]);
 
   const handleAnalyseNow = async () => {
     try {
       setIsAnalysing(true);
-      const toastId = toast.loading('Starting LeetCode sync in background...');
+      setModalProgress({
+        isOpen: true,
+        title: 'LeetCode Analytics Sync',
+        completed: 0,
+        total: 0,
+        progressPercentage: 0,
+        successful: 0,
+        failed: 0,
+        elapsedTimeMs: 0,
+        isFinished: false,
+        error: null
+      });
 
-      await studentsApi.syncAllWithProgress({
-        pollIntervalMs: 1000,
-        timeoutMs: 120_000,
-        onProgress: ({ completed, total, progressPercentage, successful, failed }) => {
-          toast.loading(
-            `Syncing… ${completed}/${total} (${progressPercentage}%) — ${successful} OK, ${failed} failed`,
-            { id: toastId }
-          );
+      const finalRes = await studentsApi.syncAllWithProgress({
+        pollIntervalMs: 600,
+        timeoutMs: 300_000,
+        onProgress: ({ completed, total, progressPercentage, successful, failed, elapsedTimeMs }) => {
+          setModalProgress(prev => ({
+            ...prev,
+            completed,
+            total,
+            progressPercentage,
+            successful,
+            failed,
+            elapsedTimeMs: elapsedTimeMs || prev.elapsedTimeMs,
+          }));
         },
       });
 
-      toast.success('Sync and analysis completed!', { id: toastId });
+      const finalData = finalRes?.data || {};
+      setModalProgress(prev => {
+        const total = finalData.total || prev.total;
+        const successful = finalData.successful ?? prev.successful;
+        const failed = finalData.failed ?? prev.failed;
+        const completed = finalData.completed || total;
+        return {
+          ...prev,
+          completed,
+          total,
+          successful,
+          failed,
+          progressPercentage: 100,
+          isFinished: true,
+        };
+      });
+      toast.success('Sync and analysis completed!');
       await fetchDashboardData();
     } catch (err: any) {
-      toast.error(err?.message || 'Failed to analyse students');
+      const msg = err?.message || 'Failed to analyse students';
+      setModalProgress(prev => ({ ...prev, isFinished: true, error: msg }));
+      toast.error(msg);
     } finally {
       setIsAnalysing(false);
     }
@@ -134,7 +197,25 @@ export default function HODDashboard() {
     { metric: 'Rating/10',   '1st': Math.round((yearStats[0]?.avgContestRating || 0)/10), '2nd': Math.round((yearStats[1]?.avgContestRating || 0)/10), '3rd': Math.round((yearStats[2]?.avgContestRating || 0)/10), '4th': Math.round((yearStats[3]?.avgContestRating || 0)/10) },
   ];
 
-  const deptTitle = user?.departmentName || `${user?.departmentCode || 'CSE'} Department Overview`;
+  const activeDeptName = departmentName ?? user?.departmentName;
+  const activeDeptCode = departmentCode ?? user?.departmentCode;
+
+  let deptTitle = 'Overall Department Overview';
+  if (departmentId !== undefined && departmentId !== null) {
+    if (activeDeptCode && activeDeptCode !== activeDeptName) {
+      deptTitle = `${activeDeptCode} Department Overview`;
+    } else if (activeDeptName) {
+      deptTitle = `${activeDeptName} Overview`;
+    } else {
+      deptTitle = 'Department Overview';
+    }
+  } else if (user?.role === 'hod' || user?.role?.toUpperCase() === 'HOD' || activeDeptCode || activeDeptName) {
+    const codeOrName = activeDeptCode || activeDeptName || 'CSE';
+    deptTitle = `${codeOrName} Department Overview`;
+  } else {
+    deptTitle = 'Overall Department Overview';
+  }
+
   const subTitleText = `Academic Year ${institution?.academicYear || '2024-25'} · ${institution?.name || 'Nandha Engineering College'}`;
 
   if (yearFilter > 0) {
@@ -163,7 +244,11 @@ export default function HODDashboard() {
           </div>
         </div>
 
-        <YearStudentsTable year={yearFilter as 1|2|3|4} onYearChange={(newYear) => setYearFilter(newYear)} />
+        <YearStudentsTable
+          year={yearFilter as 1|2|3|4}
+          onYearChange={(newYear) => setYearFilter(newYear)}
+          departmentId={departmentId}
+        />
       </div>
     );
   }
@@ -401,6 +486,11 @@ export default function HODDashboard() {
           </div>
         </div>
       )}
+      {/* Live Sync Progress Modal */}
+      <SyncProgressModal
+        progress={modalProgress}
+        onClose={() => setModalProgress(prev => ({ ...prev, isOpen: false }))}
+      />
     </div>
   );
 }

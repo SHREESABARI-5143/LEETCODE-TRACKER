@@ -61,17 +61,23 @@ function initCronScheduler() {
     runScheduledSync();
   });
 
-  // Daily reset at exactly 5:30 AM IST (00:00:00 UTC)
-  console.log('[Scheduler] Initializing daily 5:30 AM IST baseline reset cron ("0 0 * * *")');
-  cron.schedule('0 0 * * *', async () => {
-    console.log('[Scheduler 5:30 AM IST] Resetting baseline totals for new daily cycle...');
-    try {
-      await baselineService.resetDailyBaselinesAt530Am();
-      await runScheduledSync();
-    } catch (err) {
-      console.error('[Scheduler 5:30 AM IST] Reset error:', err);
+  // Daily Rollover Cron Trigger at 05:31 AM IST (60-second settlement buffer after 00:00:00 UTC LeetCode day-flip)
+  console.log('[Scheduler] Initializing daily 05:31 AM IST rollover cron ("31 5 * * *")');
+  cron.schedule(
+    '31 5 * * *',
+    async () => {
+      console.log('[Scheduler 05:31 AM IST] Triggering full daily rollover sequence...');
+      try {
+        await baselineService.executeFullRolloverSequence(false);
+        await runScheduledSync();
+      } catch (err) {
+        console.error('[Scheduler 05:31 AM IST] Rollover error:', err);
+      }
+    },
+    {
+      timezone: 'Asia/Kolkata'
     }
-  });
+  );
 }
 
 module.exports = {

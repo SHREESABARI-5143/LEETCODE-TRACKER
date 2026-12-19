@@ -32,13 +32,13 @@ async function captureDailySnapshot(departmentId = null) {
       await pool.query(
         `INSERT INTO ranking_snapshots 
           (student_id, snapshot_date, ranking, total_solved, easy_solved, medium_solved, hard_solved, created_at)
-         VALUES (?, ?, ?, ?, ?, ?, ?, NOW())
-         ON DUPLICATE KEY UPDATE
-          ranking = VALUES(ranking),
-          total_solved = VALUES(total_solved),
-          easy_solved = VALUES(easy_solved),
-          medium_solved = VALUES(medium_solved),
-          hard_solved = VALUES(hard_solved)`,
+         VALUES (?, ?, ?, ?, ?, ?, ?, CURRENT_TIMESTAMP)
+         ON CONFLICT (student_id, snapshot_date) DO UPDATE SET
+          ranking = EXCLUDED.ranking,
+          total_solved = EXCLUDED.total_solved,
+          easy_solved = EXCLUDED.easy_solved,
+          medium_solved = EXCLUDED.medium_solved,
+          hard_solved = EXCLUDED.hard_solved`,
         [st.student_id, todayStr, st.ranking, st.total_solved || 0, st.easy_solved || 0, st.medium_solved || 0, st.hard_solved || 0]
       );
       insertedCount++;
@@ -58,7 +58,7 @@ async function getRankingTrend(studentId, rangeDays = 30) {
   const [snapshots] = await pool.query(
     `SELECT snapshot_date, ranking, total_solved, easy_solved, medium_solved, hard_solved
      FROM ranking_snapshots
-     WHERE student_id = ? AND snapshot_date >= DATE_SUB(CURDATE(), INTERVAL ? DAY)
+     WHERE student_id = ? AND snapshot_date >= CURRENT_DATE - (? || ' days')::INTERVAL
      ORDER BY snapshot_date ASC`,
     [studentId, parseInt(rangeDays) || 30]
   );
@@ -97,7 +97,7 @@ async function getTopMovers(departmentId = null, limit = 5) {
      )
      LEFT JOIN ranking_snapshots prev ON s.id = prev.student_id AND prev.snapshot_date = (
        SELECT MAX(snapshot_date) FROM ranking_snapshots 
-       WHERE student_id = s.id AND snapshot_date <= DATE_SUB(curr.snapshot_date, INTERVAL 6 DAY)
+       WHERE student_id = s.id AND snapshot_date <= curr.snapshot_date - INTERVAL '6 days'
      )
      WHERE 1=1 ${deptCondition}
      ORDER BY solved_gain DESC, current_solved DESC

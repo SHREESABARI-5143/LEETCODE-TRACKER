@@ -25,7 +25,7 @@ async function getLeaderboard(req, res, next) {
 
     const { whereSql, params } = req.scope.buildStudentWhere('s', additionalConditions, queryParams);
 
-    const pageSize = Math.min(Math.max(parseInt(limit, 10) || 100, 1), 500);
+    const pageSize = Math.min(Math.max(parseInt(limit, 10) || 100, 1), 10000);
     const offset = Math.max((parseInt(page, 10) || 1) - 1, 0) * pageSize;
 
     const countQuery = `
@@ -36,21 +36,55 @@ async function getLeaderboard(req, res, next) {
     const [countRows] = await pool.query(countQuery, params);
     const totalRecords = countRows[0]?.total || 0;
 
+    const { type, sort, startDate, endDate } = req.query;
+    const isDaily = type === 'daily' || sort === 'daily';
+    const isRange = sort === 'range' && Boolean(startDate && endDate);
+
+    let rangeSelectSql = '0 AS range_solved';
+    const rangeParams: any[] = [];
+
+    if (startDate && endDate) {
+      rangeSelectSql = `(
+        COALESCE((
+          SELECT SUM(da.solved_count) 
+          FROM daily_activity da 
+          WHERE da.student_id = s.id 
+            AND da.activity_date >= CAST(? AS DATE) AND da.activity_date <= CAST(? AS DATE)
+        ), 0) + (
+          CASE 
+            WHEN CAST(? AS DATE) <= CURRENT_DATE AND CAST(? AS DATE) >= CURRENT_DATE 
+            THEN COALESCE(ls.daily_solved, 0) 
+            ELSE 0 
+          END
+        )
+      ) AS range_solved`;
+      rangeParams.push(startDate, endDate, startDate, endDate);
+    }
+
+    let orderClause = 'ORDER BY ls.total_solved DESC, COALESCE(ls.ranking, 9999999) ASC, s.roll_number ASC';
+    if (isRange) {
+      orderClause = 'ORDER BY range_solved DESC, ls.total_solved DESC, COALESCE(ls.ranking, 9999999) ASC, s.roll_number ASC';
+    } else if (isDaily) {
+      orderClause = 'ORDER BY COALESCE(ls.daily_solved, 0) DESC, ls.total_solved DESC, COALESCE(ls.ranking, 9999999) ASC, s.roll_number ASC';
+    }
+
     const query = `
       SELECT s.id, s.roll_number, s.name, s.year_of_study, s.placement_status,
              s.leetcode_username, s.profile_link, s.sync_status,
              d.name AS department_name, d.code AS department_code,
              ls.total_solved, ls.easy_solved, ls.medium_solved, ls.hard_solved,
-             ls.ranking, ls.contest_rating, ls.contest_global_rank
+             ls.daily_start_total, ls.daily_solved, ls.ranking, ls.contest_rating, ls.contest_global_rank,
+             ${rangeSelectSql}
       FROM students s
       LEFT JOIN departments d ON s.department_id = d.id
       LEFT JOIN leetcode_stats ls ON s.id = ls.student_id
       ${whereSql}
-      ORDER BY ls.total_solved DESC, ls.ranking ASC, s.roll_number ASC
+      ${orderClause}
       LIMIT ? OFFSET ?
     `;
 
-    const [rows] = await pool.query(query, [...params, pageSize, offset]);
+    const queryArgs = [...rangeParams, ...params, pageSize, offset];
+    const [rows] = await pool.query(query, queryArgs);
 
     // Calculate top movers
     const topMovers = await rankingSnapshotService.getTopMovers(
@@ -72,6 +106,10 @@ async function getLeaderboard(req, res, next) {
         profileUrl: r.profile_link,
         departmentName: r.department_name,
         departmentCode: r.department_code,
+        dailySolved: r.daily_solved !== null && r.daily_solved !== undefined
+          ? Math.max(0, (Number(r.total_solved) || 0) - (Number(r.daily_start_total) || 0))
+          : 0,
+        rangeSolved: r.range_solved !== null && r.range_solved !== undefined ? Number(r.range_solved) : 0,
         totalSolved: r.total_solved || 0,
         easySolved: r.easy_solved || 0,
         mediumSolved: r.medium_solved || 0,

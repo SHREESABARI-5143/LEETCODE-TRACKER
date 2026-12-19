@@ -4,15 +4,19 @@
   "description": "CodeTrack analytics platform backend",
   "main": "server.js",
   "scripts": {
-    "start": "ts-node -T src/server.old.ts",
-    "dev": "nodemon --watch src --ext ts --exec ts-node -T src/server.old.ts",
+    "start": "ts-node -T src/server.ts",
+    "dev": "nodemon --watch src --ext ts --exec ts-node -T src/server.ts",
     "sync:run": "ts-node src/jobs/updateLeetcodeStats.ts",
-    "sync:benchmark": "ts-node src/jobs/updateLeetcodeStats.ts --concurrency 50"
+    "sync:benchmark": "ts-node src/jobs/updateLeetcodeStats.ts --concurrency 50",
+    "activity:check": "ts-node -T src/jobs/checkActivity.ts",
+    "rollover:dry-run": "ts-node -T src/jobs/rolloverJob.ts --dry-run",
+    "rollover:run": "ts-node -T src/jobs/rolloverJob.ts",
+    "test": "ts-node -T tests/postgres_integration.test.ts"
   },
   "dependencies": {
-    "@prisma/client": "^5.10.2",
     "@types/morgan": "^1.9.10",
     "@types/node-cron": "^3.0.11",
+    "@types/pg": "^8.23.1",
     "axios": "^1.6.7",
     "bcrypt": "^5.1.1",
     "bullmq": "^5.4.1",
@@ -26,8 +30,8 @@
     "jsonwebtoken": "^9.0.2",
     "morgan": "^1.12.1",
     "multer": "^2.2.0",
-    "mysql2": "^3.24.4",
     "node-cron": "^4.6.0",
+    "pg": "^8.23.1",
     "pino": "^8.19.0",
     "pino-pretty": "^10.3.1",
     "xlsx": "^0.18.5",
@@ -41,7 +45,6 @@
     "@types/multer": "^2.2.0",
     "@types/node": "^20.11.24",
     "nodemon": "^3.1.0",
-    "prisma": "^5.10.2",
     "ts-node": "^10.9.2",
     "typescript": "^5.3.3"
   }

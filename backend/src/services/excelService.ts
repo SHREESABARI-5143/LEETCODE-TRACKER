@@ -64,23 +64,24 @@ function parseExcelFile(filePath, defaultYear = 1, defaultPlacementStatus = 'Pla
     let headerRowIndex = -1;
     let proctorName = '';
 
-    for (let i = 0; i < Math.min(10, rowData.length); i++) {
+    for (let i = 0; i < Math.min(15, rowData.length); i++) {
        const row = rowData[i] || [];
-       const rowStr = row.slice(0, 5).map(c => String(c)).join(' ');
+       const rowStr = row.slice(0, 10).map(c => String(c)).join(' ');
        
        const proctorMatch = rowStr.match(/(?:Proctor|Staff|Faculty|Mentor|Guide|Incharge|Advisor|Tutor)\s*(?:Name|In-?charge)?\s*[:\-]\s*([^(]+)/i);
        if (proctorMatch) {
          proctorName = proctorMatch[1].trim();
        }
        
-       if (row.some(cell => /register\s*number|register\s*no|roll\s*number|roll\s*no|student\s*id/i.test(String(cell).trim()))) {
+       if (row.some(cell => /reg\.?\s*no|regno|register\s*number|register\s*no|roll\s*number|roll\s*no|student\s*id|^roll$/i.test(String(cell).trim()))) {
          headerRowIndex = i;
          break;
        }
     }
 
-    // Fallback: If no proctorName found in top title rows, check if sheetName is a proctor name (non-generic)
-    if (!proctorName && sheetName && !/^(sheet|student|roster|table|data|year|export|page|list|default)/i.test(sheetName.trim())) {
+    // Fallback: If no proctorName found in top title rows, check if sheetName is a proctor name (non-generic & not a class section name)
+    const isClassSectionSheet = /^(cse|ece|eee|mech|civil|it|aids|aiml|sec|section|class)?[\s\-_]*[a-d]$/i.test(sheetName.trim());
+    if (!proctorName && sheetName && !isClassSectionSheet && !/^(sheet|student|roster|table|data|year|export|page|list|default)/i.test(sheetName.trim())) {
       proctorName = sheetName.trim();
     }
 
@@ -95,10 +96,10 @@ function parseExcelFile(filePath, defaultYear = 1, defaultPlacementStatus = 'Pla
 
     const sampleRow = rowsToProcess[0];
     const headers = Object.keys(sampleRow);
-    let rollKey = headers.find(h => !isSNoHeader(h) && /roll\s*number|roll\s*no|reg\s*no|regno|register\s*number|register\s*no|student\s*id|^roll$/i.test(h.trim()));
-    let nameKey = headers.find(h => !isSNoHeader(h) && /student\s*name|^name$|name\s*of\s*the\s*student|student/i.test(h.trim()));
+    let rollKey = headers.find(h => !isSNoHeader(h) && /roll\s*number|roll\s*no|reg\.?\s*no|regno|register\s*number|register\s*no|student\s*id|^roll$/i.test(h.trim()));
+    let nameKey = headers.find(h => !isSNoHeader(h) && /student\s*name|^name$|name\s*of\s*the\s*student|student|proetee\s*name|protege\s*name|proetee|protege/i.test(h.trim()));
     let usernameKey = headers.find(h => !isSNoHeader(h) && /leetcode\s*id|leetcode\s*username|username|leetcode\s*user|handle/i.test(h.trim()));
-    let profileUrlKey = headers.find(h => !isSNoHeader(h) && /profile\s*link|leetcode\s*profile\s*url|profile\s*url|^profile$|link|url/i.test(h.trim()));
+    let profileUrlKey = headers.find(h => !isSNoHeader(h) && /profile\s*link|leetcode\s*profile\s*url|profile\s*url|^profile$|link|url|leetcode\s*link|leetcode/i.test(h.trim()));
     let yearKey = headers.find(h => !isSNoHeader(h) && /^year\s*of\s*study$|^year$|^batch$/i.test(h.trim()));
     let placementKey = headers.find(h => !isSNoHeader(h) && /placement\s*status|placement|category|type|placed/i.test(h.trim()));
 
@@ -109,6 +110,8 @@ function parseExcelFile(filePath, defaultYear = 1, defaultPlacementStatus = 'Pla
     if (!profileUrlKey && nonSNoHeaders.length >= 4) profileUrlKey = nonSNoHeaders[3];
 
     let proctorKey = headers.find(h => !isSNoHeader(h) && /proctor|mentor|faculty|staff|guide|incharge|in-charge|advisor|tutor/i.test(h.trim()));
+
+    let sectionKey = headers.find(h => !isSNoHeader(h) && /^section$|^sec$|^class\s*section$|^sec\.?$/i.test(h.trim()));
 
     if (!rollKey || !nameKey) {
       errorReport.push({ row: 0, message: `Could not detect required columns in sheet ${sheetName}` });
@@ -125,12 +128,32 @@ function parseExcelFile(filePath, defaultYear = 1, defaultPlacementStatus = 'Pla
       const rawProfileUrl = profileUrlKey && row[profileUrlKey] ? String(row[profileUrlKey]).trim() : '';
       const rawYear = yearKey && row[yearKey] ? row[yearKey] : defaultYear;
       const rawPlacement = placementKey && row[placementKey] ? String(row[placementKey]).trim() : defaultPlacementStatus;
+      const rawSection = sectionKey && row[sectionKey] ? String(row[sectionKey]).trim() : '';
       
+      // Determine section from row or sheet tab name (e.g. CSE -A -> A)
+      let section = 'A';
+      if (rawSection) {
+        const match = rawSection.match(/(?:sec|section|cse|ece|eee|mech|civil|it|aids|aiml|class)?[\s\-_]*([a-d])\b/i);
+        section = match ? match[1].toUpperCase() : rawSection.trim().toUpperCase();
+      } else if (sheetName) {
+        const match = String(sheetName).trim().match(/(?:sec|section|cse|ece|eee|mech|civil|it|aids|aiml|class)?[\s\-_]*([a-d])\b/i);
+        if (match) section = match[1].toUpperCase();
+      }
+
       // Determine proctor name for this row:
       // Try column first, fallback to merged sheet-level header if available
       let rowProctorName = proctorKey && row[proctorKey] ? String(row[proctorKey]).trim() : proctorName;
 
       if (!rollNumber && !name && !rawUsername && !rawProfileUrl) {
+        return;
+      }
+
+      // Filter out header row residue (e.g. S.No, Reg.No, Student Name, Leetcode link)
+      if (isSNoHeader(rollNumber) || isSNoHeader(name) ||
+          /^(reg\.?\s*no|regno|register\s*no|register\s*number|roll\s*number|roll\s*no|student\s*id|roll)$/i.test(rollNumber) ||
+          /^(student\s*name|name|proetee\s*name|protege\s*name|proetee|protege)$/i.test(name) ||
+          /^(student\s*name|name|proetee\s*name|protege\s*name)$/i.test(rollNumber) ||
+          /^(reg\.?\s*no|regno|register\s*no|roll\s*number)$/i.test(name)) {
         return;
       }
 
@@ -187,6 +210,7 @@ function parseExcelFile(filePath, defaultYear = 1, defaultPlacementStatus = 'Pla
         roll_number: rollNumber,
         name,
         year_of_study: parsedYear,
+        section,
         placement_status: rawPlacement || 'Placement',
         leetcode_username: parsedHandle,
         profile_link: finalProfileLink,
@@ -212,18 +236,18 @@ function generateMultiSheetReportExcel({ overall, yearWise, departmentComparison
   const summaryRows = [
     { 'Metric': 'Institution', 'Value': institutionName },
     { 'Metric': 'Report Generated At', 'Value': new Date().toLocaleString() },
-    { 'Metric': 'Total Students', 'Value': overall.totalStudents },
-    { 'Metric': 'Active Students', 'Value': overall.activeStudents },
+    { 'Metric': 'Total Students', 'Value': Number(overall.totalStudents) || 0 },
+    { 'Metric': 'Active Students', 'Value': Number(overall.activeStudents) || 0 },
     { 'Metric': 'Active Ratio', 'Value': `${overall.activePercentage}%` },
-    { 'Metric': 'Students Analysed', 'Value': overall.analyzedStudents },
-    { 'Metric': 'Total Problems Solved', 'Value': overall.totalSolved },
-    { 'Metric': 'Average Solved / Student', 'Value': overall.avgSolved },
-    { 'Metric': 'Easy Solved', 'Value': overall.difficultyBreakdown?.easy || 0 },
-    { 'Metric': 'Medium Solved', 'Value': overall.difficultyBreakdown?.medium || 0 },
-    { 'Metric': 'Hard Solved', 'Value': overall.difficultyBreakdown?.hard || 0 },
-    { 'Metric': 'Sync Status - Success', 'Value': overall.syncHealth?.Success || 0 },
-    { 'Metric': 'Sync Status - Pending', 'Value': overall.syncHealth?.Pending || 0 },
-    { 'Metric': 'Sync Status - Failed', 'Value': overall.syncHealth?.Failed || 0 }
+    { 'Metric': 'Students Analysed', 'Value': Number(overall.analyzedStudents) || 0 },
+    { 'Metric': 'Total Problems Solved', 'Value': Number(overall.totalSolved) || 0 },
+    { 'Metric': 'Average Solved / Student', 'Value': Number(overall.avgSolved) || 0 },
+    { 'Metric': 'Easy Solved', 'Value': Number(overall.difficultyBreakdown?.easy) || 0 },
+    { 'Metric': 'Medium Solved', 'Value': Number(overall.difficultyBreakdown?.medium) || 0 },
+    { 'Metric': 'Hard Solved', 'Value': Number(overall.difficultyBreakdown?.hard) || 0 },
+    { 'Metric': 'Sync Status - Success', 'Value': Number(overall.syncHealth?.Success) || 0 },
+    { 'Metric': 'Sync Status - Pending', 'Value': Number(overall.syncHealth?.Pending) || 0 },
+    { 'Metric': 'Sync Status - Failed', 'Value': Number(overall.syncHealth?.Failed) || 0 }
   ];
   const summaryWs = xlsx.utils.json_to_sheet(summaryRows);
   autoFitColumns(summaryWs, summaryRows);
@@ -233,16 +257,16 @@ function generateMultiSheetReportExcel({ overall, yearWise, departmentComparison
   if (yearWise && yearWise.length > 0) {
     const yearRows = yearWise.map(y => ({
       'Year': y.label || `${y.year} Year`,
-      'Total Enrolled': y.totalStudents,
-      'Active Students': y.activeStudents,
-      'Total Solved': y.totalSolved,
-      'Average Solved': y.avgSolved,
-      'Avg Easy': y.avgEasy,
-      'Avg Medium': y.avgMedium,
-      'Avg Hard': y.avgHard,
+      'Total Enrolled': Number(y.totalStudents) || 0,
+      'Active Students': Number(y.activeStudents) || 0,
+      'Total Solved': Number(y.totalSolved) || 0,
+      'Average Solved': Number(y.avgSolved) || 0,
+      'Avg Easy': Number(y.avgEasy) || 0,
+      'Avg Medium': Number(y.avgMedium) || 0,
+      'Avg Hard': Number(y.avgHard) || 0,
       'Top Coder': y.topStudent ? y.topStudent.name : 'N/A',
       'Top Coder Roll': y.topStudent ? y.topStudent.rollNumber : 'N/A',
-      'Top Coder Solved': y.topStudent ? y.topStudent.totalSolved : 'N/A'
+      'Top Coder Solved': y.topStudent && y.topStudent.totalSolved != null ? Number(y.topStudent.totalSolved) : '-'
     }));
     const yearWs = xlsx.utils.json_to_sheet(yearRows);
     autoFitColumns(yearWs, yearRows);
@@ -254,13 +278,13 @@ function generateMultiSheetReportExcel({ overall, yearWise, departmentComparison
     const deptRows = departmentComparison.map(d => ({
       'Department': d.name,
       'Code': d.code,
-      'Total Students': d.totalStudents,
-      'Active Students': d.activeStudents,
-      'Total Solved': d.totalSolved,
-      'Average Solved': d.avgSolved,
-      'Avg Easy': d.avgEasy,
-      'Avg Medium': d.avgMedium,
-      'Avg Hard': d.avgHard
+      'Total Students': Number(d.totalStudents) || 0,
+      'Active Students': Number(d.activeStudents) || 0,
+      'Total Solved': Number(d.totalSolved) || 0,
+      'Average Solved': Number(d.avgSolved) || 0,
+      'Avg Easy': Number(d.avgEasy) || 0,
+      'Avg Medium': Number(d.avgMedium) || 0,
+      'Avg Hard': Number(d.avgHard) || 0
     }));
     const deptWs = xlsx.utils.json_to_sheet(deptRows);
     autoFitColumns(deptWs, deptRows);
@@ -270,18 +294,18 @@ function generateMultiSheetReportExcel({ overall, yearWise, departmentComparison
   // Sheet 4: Student Details
   if (students && students.length > 0) {
     const studentRows = students.map((s, idx) => ({
-      'Rank': idx + 1,
+      'Rank': Number(idx + 1),
       'Roll Number': s.roll_number,
       'Name': s.name,
       'Year': s.year_of_study ? `${s.year_of_study} Year` : '',
       'Placement Status': s.placement_status || 'Placement',
       'Department': s.department_code || s.department_name || '',
       'LeetCode Handle': s.leetcode_username,
-      'Total Solved': s.total_solved || 0,
-      'Easy': s.easy_solved || 0,
-      'Medium': s.medium_solved || 0,
-      'Hard': s.hard_solved || 0,
-      'Global Ranking': s.ranking || 'N/A',
+      'Total Solved': Number(s.total_solved) || 0,
+      'Easy': Number(s.easy_solved) || 0,
+      'Medium': Number(s.medium_solved) || 0,
+      'Hard': Number(s.hard_solved) || 0,
+      'Global Ranking': s.ranking ? Number(s.ranking) : '-',
       'Sync Status': s.sync_status || 'Pending'
     }));
     const studentWs = xlsx.utils.json_to_sheet(studentRows);

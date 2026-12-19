@@ -1,59 +1,53 @@
-import express from 'express';
-import cors from 'cors';
-import helmet from 'helmet';
-import { errorHandler } from './middleware/error';
-import { swaggerHtml } from './utils/docs';
+const express = require('express');
+const cors = require('cors');
+const helmet = require('helmet');
+const morgan = require('morgan');
 
-// Import routers
-import authRouter from './routes/auth';
-import studentsRouter from './routes/students';
-import proctorsRouter from './routes/proctors';
-import analyticsRouter from './routes/analytics';
-import rankingsRouter from './routes/rankings';
-import reportsRouter from './routes/reports';
-import exportRouter from './routes/export';
-import analysisRouter from './routes/analysis';
-import dashboardRouter from './routes/dashboard';
-import usersRouter from './routes/users';
-import departmentsRouter from './routes/departments';
+const authRouter = require('./routes/auth');
+const studentsRouter = require('./routes/students');
+const usersRouter = require('./routes/users');
+const departmentsRouter = require('./routes/departments');
+const uploadRouter = require('./routes/upload');
+const questionListsRouter = require('./routes/questionLists');
+const reportsRouter = require('./routes/reports');
+const leaderboardRouter = require('./routes/leaderboard');
+const analyticsRouter = require('./routes/analytics');
+const profileRouter = require('./routes/profile');
+const configRouter = require('./routes/config');
 
 const app = express();
 
-// Security and utility middlewares
-app.use(helmet({
-  contentSecurityPolicy: false, // Allow CDN hosted Swagger packages
-}));
-app.use(cors({
-  origin: process.env.CORS_ORIGIN || 'http://localhost:5173',
-  credentials: true,
-}));
+app.use(helmet({ contentSecurityPolicy: false }));
+app.use(cors({ origin: true, credentials: true }));
 app.use(express.json());
 app.use(express.urlencoded({ extended: true }));
+app.use(morgan('dev'));
 
-// Serve API docs static page
-app.get('/docs', (req, res) => {
-  res.send(swaggerHtml);
+// Mount routes under both /api and /api/v1 prefixes for complete compatibility
+['/api', '/api/v1'].forEach((prefix) => {
+  app.use(`${prefix}/auth`, authRouter);
+  app.use(`${prefix}/students`, studentsRouter);
+  app.use(`${prefix}/users`, usersRouter);
+  app.use(`${prefix}/proctors`, usersRouter);
+  app.use(`${prefix}/departments`, departmentsRouter);
+  app.use(`${prefix}/upload`, uploadRouter);
+  app.use(`${prefix}/question-lists`, questionListsRouter);
+  app.use(`${prefix}/reports`, reportsRouter);
+  app.use(`${prefix}/leaderboard`, leaderboardRouter);
+  app.use(`${prefix}/analytics`, analyticsRouter);
+  app.use(`${prefix}/profile`, profileRouter);
+  app.use(`${prefix}/config`, configRouter);
 });
 
-// Map routes
-app.use('/api/v1/auth', authRouter);
-app.use('/api/v1/students', studentsRouter);
-app.use('/api/v1/proctors', proctorsRouter);
-app.use('/api/v1/analytics', analyticsRouter);
-app.use('/api/v1/rankings', rankingsRouter);
-app.use('/api/v1/reports', reportsRouter);
-app.use('/api/v1/export', exportRouter);
-app.use('/api/v1/analysis', analysisRouter);
-app.use('/api/v1/dashboard', dashboardRouter);
-app.use('/api/v1/users', usersRouter);
-app.use('/api/v1/departments', departmentsRouter);
-
-// Basic check route
+// Health check endpoint
 app.get('/', (req, res) => {
-  res.json({ status: 'CodeTrack analytics server online' });
+  res.json({ status: 'CodeTrack analytics server online', version: '1.0.0' });
 });
 
-// Global Error Handler
-app.use(errorHandler);
+// Global error handler
+app.use((err, req, res, next) => {
+  console.error('[Unhandled Server Error]:', err);
+  res.status(err.status || 500).json({ error: err.message || 'Internal Server Error' });
+});
 
-export default app;
+module.exports = app;

@@ -92,17 +92,25 @@ async function updateDepartment(req, res, next) {
 async function deleteDepartment(req, res, next) {
   try {
     const deptId = parseInt(req.params.id, 10);
-    
-    // Check if any students or staff are assigned to this department
-    const [students] = await pool.query('SELECT id FROM students WHERE department_id = ? LIMIT 1', [deptId]);
-    const [staff] = await pool.query('SELECT id FROM users WHERE department_id = ? LIMIT 1', [deptId]);
+    const force = req.query.force === 'true';
 
-    if (students.length > 0 || staff.length > 0) {
-      return res.status(400).json({ error: 'Cannot delete department. It still has students or staff assigned to it.' });
+    if (!force) {
+      const [students] = await pool.query('SELECT id FROM students WHERE department_id = ? LIMIT 1', [deptId]);
+      const [staff] = await pool.query('SELECT id FROM users WHERE department_id = ? LIMIT 1', [deptId]);
+
+      if (students.length > 0 || staff.length > 0) {
+        return res.status(400).json({
+          error: 'Department has assigned students or staff. Confirm deletion to unassign them automatically.',
+          canForce: true
+        });
+      }
+    } else {
+      await pool.query('UPDATE students SET department_id = NULL WHERE department_id = ?', [deptId]);
+      await pool.query('UPDATE users SET department_id = NULL WHERE department_id = ?', [deptId]);
     }
 
     await pool.query('DELETE FROM departments WHERE id = ?', [deptId]);
-    res.json({ success: true, message: 'Department deleted.' });
+    res.json({ success: true, message: 'Department deleted successfully.' });
   } catch (err) {
     next(err);
   }

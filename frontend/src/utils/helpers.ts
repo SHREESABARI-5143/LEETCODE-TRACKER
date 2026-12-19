@@ -47,6 +47,18 @@ export function formatDate(dateStr: string): string {
   return new Date(dateStr).toLocaleDateString('en-IN', { day:'2-digit', month:'short', year:'numeric' });
 }
 
+export function formatDateTime(dateStr: string): string {
+  if (!dateStr) return '-';
+  return new Date(dateStr).toLocaleString('en-IN', {
+    day: '2-digit',
+    month: 'short',
+    year: 'numeric',
+    hour: '2-digit',
+    minute: '2-digit',
+    hour12: true,
+  });
+}
+
 export function getDifficultyPercent(easy: number, medium: number, hard: number) {
   const total = easy + medium + hard;
   if (!total) return { easy: 0, medium: 0, hard: 0 };

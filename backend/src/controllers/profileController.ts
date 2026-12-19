@@ -1,6 +1,7 @@
 const pool = require('../config/db');
 const rankingSnapshotService = require('../services/rankingSnapshotService');
 const leetcodeService = require('../services/leetcodeService');
+const idHistoryService = require('../services/idHistoryService');
 
 async function getStudentProfile(req, res, next) {
   try {
@@ -44,21 +45,21 @@ async function getStudentProfile(req, res, next) {
             `INSERT INTO leetcode_stats 
               (student_id, easy_solved, medium_solved, hard_solved, total_solved, daily_start_total, baseline_cycle, baseline_updated_at, daily_solved, weekly_solved, monthly_solved, ranking, contest_rating, contest_global_rank, last_fetch_status, updated_at)
              VALUES (?, ?, ?, ?, ?, ?, ?, NOW(), 0, ?, ?, ?, ?, ?, 'OK', NOW())
-             ON DUPLICATE KEY UPDATE
-              easy_solved = VALUES(easy_solved),
-              medium_solved = VALUES(medium_solved),
-              hard_solved = VALUES(hard_solved),
-              total_solved = VALUES(total_solved),
-              daily_start_total = VALUES(daily_start_total),
-              baseline_cycle = VALUES(baseline_cycle),
-              daily_solved = VALUES(daily_solved),
-              weekly_solved = VALUES(weekly_solved),
-              monthly_solved = VALUES(monthly_solved),
-              ranking = VALUES(ranking),
-              contest_rating = VALUES(contest_rating),
-              contest_global_rank = VALUES(contest_global_rank),
+             ON CONFLICT (student_id) DO UPDATE SET
+              easy_solved = EXCLUDED.easy_solved,
+              medium_solved = EXCLUDED.medium_solved,
+              hard_solved = EXCLUDED.hard_solved,
+              total_solved = EXCLUDED.total_solved,
+              daily_start_total = EXCLUDED.daily_start_total,
+              baseline_cycle = EXCLUDED.baseline_cycle,
+              daily_solved = EXCLUDED.daily_solved,
+              weekly_solved = EXCLUDED.weekly_solved,
+              monthly_solved = EXCLUDED.monthly_solved,
+              ranking = EXCLUDED.ranking,
+              contest_rating = EXCLUDED.contest_rating,
+              contest_global_rank = EXCLUDED.contest_global_rank,
               last_fetch_status = 'OK',
-              updated_at = NOW()`,
+              updated_at = CURRENT_TIMESTAMP`,
             [s.id, richStats.easy_solved, richStats.medium_solved, richStats.hard_solved, richStats.total_solved, richStats.total_solved, currentCycle, richStats.weekly_solved || 0, richStats.monthly_solved || 0, richStats.ranking, richStats.contest_rating, richStats.contest_global_rank]
           );
           await pool.query("UPDATE students SET sync_status = 'Success', last_synced_at = NOW() WHERE id = ?", [s.id]);
@@ -112,6 +113,9 @@ async function getStudentProfile(req, res, next) {
       });
     });
 
+    // 3. LeetCode ID change history & total change count
+    const idHistory = await idHistoryService.getStudentIdHistory(studentId);
+
     res.json({
       student: {
         id: s.id,
@@ -122,8 +126,8 @@ async function getStudentProfile(req, res, next) {
         yearOfStudy: s.year_of_study,
         placementStatus: s.placement_status,
         leetcodeUsername: s.leetcode_username,
-        profileUrl: s.profile_link,
-        profileLink: s.profile_link,
+        profileUrl: s.leetcode_username && !s.leetcode_username.startsWith('NIL_') ? `https://leetcode.com/u/${s.leetcode_username}/` : (s.profile_link || ''),
+        profileLink: s.leetcode_username && !s.leetcode_username.startsWith('NIL_') ? `https://leetcode.com/u/${s.leetcode_username}/` : (s.profile_link || ''),
         syncStatus: s.sync_status,
         lastSyncedAt: s.last_synced_at,
         departmentId: s.department_id,
@@ -137,7 +141,9 @@ async function getStudentProfile(req, res, next) {
         mediumSolved: Number(s.medium_solved) || 0,
         hardSolved: Number(s.hard_solved) || 0,
         dailyStartTotal: Number(s.daily_start_total) || 0,
-        dailySolved: Number(s.daily_solved) || 0,
+        dailySolved: s.daily_solved === null
+          ? null
+          : Math.max(0, (Number(s.total_solved) || 0) - (Number(s.daily_start_total) || 0)),
         weeklySolved: Number(s.weekly_solved) || 0,
         monthlySolved: Number(s.monthly_solved) || 0,
         ranking: (s.contest_global_rank || s.ranking) ? Math.round(Number(s.contest_global_rank || s.ranking)) : null,
@@ -154,7 +160,9 @@ async function getStudentProfile(req, res, next) {
         badges: richStats?.badges || [],
         contestResults: richStats?.contest_history || [],
         attendedContestsCount: richStats?.attended_contests_count || 0,
-        activityDays: richStats?.activity_days || []
+        activityDays: richStats?.activity_days || [],
+        idChangeCount: idHistory.idChangeCount,
+        idChangeHistory: idHistory.idChangeHistory
       },
       questionLists: Array.from(questionListsMap.values())
     });

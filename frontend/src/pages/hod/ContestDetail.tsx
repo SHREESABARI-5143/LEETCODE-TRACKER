@@ -18,9 +18,11 @@ import {
   ArrowUpDown,
   ArrowUp,
   ArrowDown,
-  RotateCcw
+  RotateCcw,
+  Edit3
 } from 'lucide-react';
 import { useAuthStore } from '../../store/authStore';
+import AddContestModal from '../../components/contest/AddContestModal';
 import StudentContestHistoryModal from '../../components/contest/StudentContestHistoryModal';
 import ExcelColumnFilter, { FilterValue } from '../../components/ui/ExcelColumnFilter';
 
@@ -54,6 +56,8 @@ interface StudentItem {
   proctorName: string;
   status: 'Attended' | 'Not Attended';
   rank: number | null;
+  contestRank?: number | null;
+  contest_rank?: number | null;
   solvedCount: number;
   totalProblems: number;
   solvePercentage: number;
@@ -92,6 +96,8 @@ interface ContestData {
     totalProblems: number;
     totalSolved: number;
     avgSolved: number;
+    bestContestRank?: number | null;
+    avgContestRank?: number | null;
     avgEasySolved: number;
     avgMediumSolved: number;
     avgHardSolved: number;
@@ -121,7 +127,9 @@ export default function ContestDetail() {
   const [syncMessage, setSyncMessage] = useState('');
   const [downloading, setDownloading] = useState(false);
 
-  // Student modal
+  // Student & Edit modals
+  const [isEditModalOpen, setIsEditModalOpen] = useState(false);
+  const [contestToEdit, setContestToEdit] = useState<any | null>(null);
   const [selectedStudentId, setSelectedStudentId] = useState<string | null>(null);
 
   // Filters & Sorting
@@ -238,7 +246,11 @@ export default function ContestDetail() {
       let aVal: any = a[sortField as keyof StudentItem];
       let bVal: any = b[sortField as keyof StudentItem];
 
-      if (sortField === 'rank') {
+      if (sortField === 'rank' || sortField === 'contestRank') {
+        const aAtt = a.status === 'Attended' ? 1 : 0;
+        const bAtt = b.status === 'Attended' ? 1 : 0;
+        if (aAtt !== bAtt) return sortAsc ? bAtt - aAtt : aAtt - bAtt;
+
         aVal = a.rank ?? 999999;
         bVal = b.rank ?? 999999;
       }
@@ -356,6 +368,21 @@ export default function ContestDetail() {
 
   return (
     <div className="space-y-6 animate-fade-in pb-12">
+      {/* Inline Top-Order Edit Contest Form Section */}
+      <AddContestModal
+        isOpen={isEditModalOpen}
+        onClose={() => {
+          setIsEditModalOpen(false);
+          setContestToEdit(null);
+        }}
+        onContestCreated={(newSlug) => {
+          fetchContestDetail(true, selectedYear);
+          if (newSlug && newSlug !== contestSlug) {
+            navigate(`/hod/contests/${newSlug}?year=${selectedYear}`);
+          }
+        }}
+        contestToEdit={contestToEdit}
+      />
       {/* Centered Professional Contest Meta Header */}
       <div className="flex flex-col items-center text-center gap-4 bg-white p-6 rounded-2xl border border-[#E5E7EB] shadow-sm relative">
         <button
@@ -371,30 +398,30 @@ export default function ContestDetail() {
             PAST CONTEST
           </span>
           <span className="text-[10px] uppercase font-bold px-2.5 py-1 rounded-full bg-gray-100 text-gray-700 border border-gray-200 leading-none">
-            {contest.status}
+            {contest?.status}
           </span>
         </div>
         
         <div>
           <h2 className="text-3xl font-bold tracking-tight text-[#1F2933] leading-none mb-2">
-            {contest.contestName}
+            {contest?.contestName}
           </h2>
           <div className="flex justify-center items-center gap-3 text-xs text-[#6B7280] font-medium">
             <span className="flex items-center gap-1.5">
               <Calendar size={14} className="text-[#9CA3AF]" />
-              {new Date(contest.startTime).toLocaleDateString('en-IN', {
+              {contest?.startTime ? new Date(contest.startTime).toLocaleDateString('en-IN', {
                 day: 'numeric',
                 month: 'short',
                 year: 'numeric',
-              })}
+              }) : ''}
             </span>
             <span className="text-gray-300">•</span>
             <span className="flex items-center gap-1.5">
               <Clock size={14} className="text-[#9CA3AF]" />
-              {new Date(contest.startTime).toLocaleTimeString('en-IN', {
+              {contest?.startTime ? new Date(contest.startTime).toLocaleTimeString('en-IN', {
                 hour: '2-digit',
                 minute: '2-digit',
-              })}
+              }) : ''}
             </span>
           </div>
         </div>
@@ -421,14 +448,41 @@ export default function ContestDetail() {
               <span className="text-[#6B7280]">Avg Solved:</span>
               <span className="font-bold">{summary.avgSolved}</span>
             </div>
+            {summary.bestContestRank && (
+              <div className="flex items-center gap-1.5 bg-purple-50 border border-purple-100 px-3 py-1.5 rounded-lg text-purple-800">
+                <span className="text-purple-600 font-semibold">Best Rank:</span>
+                <span className="font-bold">#{summary.bestContestRank.toLocaleString()}</span>
+              </div>
+            )}
+            {summary.avgContestRank && (
+              <div className="flex items-center gap-1.5 bg-indigo-50 border border-indigo-100 px-3 py-1.5 rounded-lg text-indigo-800">
+                <span className="text-indigo-600 font-semibold">Avg Rank:</span>
+                <span className="font-bold">#{summary.avgContestRank.toLocaleString()}</span>
+              </div>
+            )}
           </div>
         )}
 
-        <div className="mt-2 flex justify-center">
+        <div className="mt-2 flex flex-col sm:flex-row justify-center items-center gap-3">
+          <button
+            onClick={() => {
+              setContestToEdit({
+                contestName: contest?.contestName,
+                contestNumber: contest?.contestNumber,
+                contestType: contest?.contestType,
+                startTime: contest?.startTime,
+                problems: problems
+              });
+              setIsEditModalOpen(true);
+            }}
+            className="w-full sm:w-auto px-5 py-2.5 rounded-xl border border-[#E5E7EB] bg-white hover:bg-amber-50 text-[#1F2933] text-sm font-bold flex items-center justify-center gap-2 shadow-sm transition-all whitespace-nowrap cursor-pointer"
+          >
+            <Edit3 size={16} className="text-[#C58A22]" /> Edit Contest / Questions
+          </button>
           <button
             onClick={handleDownloadReport}
             disabled={downloading}
-            className="w-full md:w-auto px-5 py-2.5 rounded-xl bg-amber-500 hover:bg-amber-400 text-black text-sm font-bold flex items-center justify-center gap-2 shadow-sm shadow-amber-500/20 transition-all whitespace-nowrap"
+            className="w-full sm:w-auto px-5 py-2.5 rounded-xl bg-amber-500 hover:bg-amber-400 text-black text-sm font-bold flex items-center justify-center gap-2 shadow-sm shadow-amber-500/20 transition-all whitespace-nowrap cursor-pointer"
           >
             {downloading ? (
               <Loader2 size={16} className="animate-spin" />
@@ -497,13 +551,13 @@ export default function ContestDetail() {
           <h3 className="text-sm font-bold text-[#1F2933]">Contest Problems & Solve Distribution</h3>
           <div className="flex items-center gap-2 text-xs font-semibold">
             <span className="text-emerald-700 bg-emerald-50 px-2.5 py-0.5 rounded-full border border-emerald-200">
-              Easy: {summary.easyProblemsCount}
+              Easy: {summary?.easyProblemsCount ?? 0}
             </span>
             <span className="text-amber-700 bg-amber-50 px-2.5 py-0.5 rounded-full border border-amber-200">
-              Medium: {summary.mediumProblemsCount}
+              Medium: {summary?.mediumProblemsCount ?? 0}
             </span>
             <span className="text-rose-700 bg-rose-50 px-2.5 py-0.5 rounded-full border border-rose-200">
-              Hard: {summary.hardProblemsCount}
+              Hard: {summary?.hardProblemsCount ?? 0}
             </span>
           </div>
         </div>
@@ -521,10 +575,10 @@ export default function ContestDetail() {
               </tr>
             </thead>
             <tbody className="divide-y divide-[#F3F4F6]">
-              {problems.map((p) => {
+              {(problems || []).map((p) => {
                 const solveRate =
-                  summary.attendedCount > 0
-                    ? Math.round((p.solvedCount / summary.attendedCount) * 100)
+                  (summary?.attendedCount ?? 0) > 0
+                    ? Math.round((p.solvedCount / (summary?.attendedCount || 1)) * 100)
                     : 0;
 
                 return (
@@ -675,6 +729,12 @@ export default function ContestDetail() {
                 </th>
 
                 <th className="px-3 py-2.5 text-center">
+                  <span onClick={() => handleSort('contestRank')} className="cursor-pointer select-none group flex items-center justify-center">
+                    CONTEST RANK {renderSortIcon('contestRank')}
+                  </span>
+                </th>
+
+                <th className="px-3 py-2.5 text-center">
                   <div className="flex items-center justify-center gap-1">
                     <span onClick={() => handleSort('solvedCount')} className="cursor-pointer select-none group flex items-center">
                       CONTEST SOLVED {renderSortIcon('solvedCount')}
@@ -731,8 +791,14 @@ export default function ContestDetail() {
                         {idx + 1}
                       </td>
 
-                      <td className="px-3.5 py-2.5 font-bold text-[#7C3AED]">
-                        {st.rank ? `#${st.rank.toLocaleString()}` : '-'}
+                      <td className="px-3.5 py-2.5 font-bold">
+                        {isAttended && st.rank ? (
+                          <span className="inline-flex items-center px-2.5 py-0.5 rounded-md bg-purple-50 text-purple-700 font-extrabold text-xs border border-purple-200">
+                            #{Number(st.rank).toLocaleString()}
+                          </span>
+                        ) : (
+                          <span className="text-[#9CA3AF] font-normal text-xs">-</span>
+                        )}
                       </td>
 
                       <td className="px-3.5 py-2.5 font-bold text-[#1F2933] hover:text-[#C58A22]">
@@ -749,8 +815,10 @@ export default function ContestDetail() {
                         </td>
                       )}
 
-                      <td className="px-3.5 py-2.5 text-center font-bold text-[#1F2933]">
-                        {st.section}
+                      <td className="px-3.5 py-2.5 text-center">
+                        <span className="px-2.5 py-0.5 rounded bg-[#F3F4F6] border border-[#E5E7EB] text-[#1F2933] text-xs font-bold inline-flex items-center justify-center min-w-[28px]">
+                          {st.section || 'A'}
+                        </span>
                       </td>
 
                       {selectedYear !== 4 && (
@@ -769,6 +837,12 @@ export default function ContestDetail() {
                         >
                           {isAttended ? 'Attended' : 'Not Attended'}
                         </span>
+                      </td>
+
+                      <td className="px-3.5 py-2.5 text-center font-bold text-[#7C3AED]">
+                        {isAttended && (st.contestRank || st.contest_rank)
+                          ? `#${Number(st.contestRank || st.contest_rank).toLocaleString()}`
+                          : '-'}
                       </td>
 
                       <td className="px-3.5 py-2.5 text-center font-bold text-[#1F2933]">

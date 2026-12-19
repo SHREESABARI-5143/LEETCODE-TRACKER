@@ -5,8 +5,8 @@ const LEETCODE_GQL_URL = 'https://leetcode.com/graphql';
 
 const httpsAgent = new https.Agent({
   keepAlive: true,
-  maxSockets: 120,
-  maxFreeSockets: 60,
+  maxSockets: 250,
+  maxFreeSockets: 120,
   timeout: 10000,
   keepAliveMsecs: 30000
 });
@@ -92,7 +92,7 @@ function getIst530AmWindow() {
 /**
  * Execute GraphQL query against LeetCode with persistent connection & rate limit retry backoff.
  */
-async function postGraphQL(query, variables, retries = 2) {
+async function postGraphQL(query: any, variables: any, retries = 3) {
   let attempt = 0;
   while (attempt <= retries) {
     try {
@@ -101,7 +101,7 @@ async function postGraphQL(query, variables, retries = 2) {
         { query, variables }
       );
       return response;
-    } catch (error) {
+    } catch (error: any) {
       attempt++;
       const status = error.response?.status ? Number(error.response.status) : null;
       // 404 or non-429 4xx errors should not be retried
@@ -111,28 +111,39 @@ async function postGraphQL(query, variables, retries = 2) {
       if (attempt > retries) {
         throw error;
       }
-      // Exponential backoff: attempt 1 -> 300ms, attempt 2 -> 700ms
-      const backoffMs = attempt === 1 ? 300 : 700;
+      // Exponential backoff: attempt 1 -> 300ms, attempt 2 -> 700ms, attempt 3 -> 1200ms
+      const backoffMs = attempt * 350;
       await new Promise(res => setTimeout(res, backoffMs));
     }
   }
 }
 
-function extractLeetcodeUsername(raw) {
+function extractLeetcodeUsername(raw: any) {
   if (!raw || typeof raw !== 'string') return '';
   let clean = raw.trim();
-  if (!clean || clean.toUpperCase() === 'NIL' || clean.startsWith('NIL_')) return '';
+  // Strip non-breaking spaces, zero-width spaces, leading/trailing whitespace
+  clean = clean.replace(/[\u200B-\u200D\uFEFF\xA0]/g, '').trim();
+  if (!clean || clean.toUpperCase() === 'NIL' || clean.toUpperCase().startsWith('NIL_')) return '';
+
   try {
-    if (clean.includes('leetcode.com')) {
-      const parts = clean.split('leetcode.com/')[1].split('/');
-      if (parts[0] === 'u' && parts[1]) {
-        clean = parts[1];
-      } else if (parts[0] && parts[0] !== 'u') {
-        clean = parts[0];
+    clean = decodeURIComponent(clean);
+  } catch (e) {}
+
+  clean = clean.trim();
+
+  try {
+    if (clean.includes('leetcode.com') || clean.includes('leetcode.cn')) {
+      clean = clean.split('?')[0].split('#')[0];
+      const matchUrl = clean.match(/leetcode\.(?:com|cn)\/(?:u\/|profile\/)?([a-zA-Z0-9_-]+)/i);
+      if (matchUrl && matchUrl[1]) {
+        clean = matchUrl[1];
       }
     }
   } catch (e) {}
-  clean = clean.replace(/^@/, '').replace(/\/+$/, '').trim();
+
+  clean = clean.split('?')[0].split('#')[0];
+  clean = clean.replace(/^@+/, '').replace(/\/+$/, '').trim();
+
   const match = clean.match(/^[a-zA-Z0-9_-]+/);
   return match ? match[0] : clean;
 }
@@ -211,7 +222,7 @@ async function fetchUserLeetcodeStats(username) {
           startTime
         }
       }
-      recentAcSubmissionList(username: $username, limit: 50) {
+      recentAcSubmissionList(username: $username, limit: 100) {
         titleSlug
         timestamp
       }
@@ -281,7 +292,7 @@ async function fetchUserLeetcodeStats(username) {
 
     // Process attended contests in chronological order to compute rating changes
     const attendedRaw = contestHistoryRaw
-      .filter(h => h.attended)
+      .filter(h => Boolean(h.attended || (h.ranking && Number(h.ranking) > 0) || (h.problemsSolved && Number(h.problemsSolved) > 0)))
       .sort((a, b) => (a.contest?.startTime || 0) - (b.contest?.startTime || 0));
 
     let prevRating = 1500;
@@ -298,7 +309,8 @@ async function fetchUserLeetcodeStats(username) {
         contestDate: h.contest?.startTime ? new Date(h.contest.startTime * 1000).toISOString() : null,
         rating: curRating,
         ratingChange: ratingChange,
-        rank: h.ranking || 0,
+        rank: h.ranking !== undefined && h.ranking !== null ? Number(h.ranking) : 0,
+        ranking: h.ranking !== undefined && h.ranking !== null ? Number(h.ranking) : 0,
         problemsSolved: h.problemsSolved !== undefined ? Number(h.problemsSolved) : 0,
         totalProblems: h.totalProblems !== undefined ? Number(h.totalProblems) : 4
       };
@@ -330,28 +342,11 @@ async function fetchUserLeetcodeStats(username) {
       }
     } catch (calErr) {}
 
-    // Unique recent submissions within the 5:30 AM IST window
-    const recentToday = recentAcList.filter(r => {
-      const ts = Number(r.timestamp);
-      return ts >= startSeconds && ts < endSeconds;
-    });
-    const uniqueTodayAc = new Set(recentToday.map(r => r.titleSlug)).size;
-
-    const recentWeek = recentAcList.filter(r => {
-      const ts = Number(r.timestamp);
-      return ts >= weekStartSeconds && ts < endSeconds;
-    });
-    const uniqueWeekAc = new Set(recentWeek.map(r => r.titleSlug)).size;
-
-    const recentMonth = recentAcList.filter(r => {
-      const ts = Number(r.timestamp);
-      return ts >= monthStartSeconds && ts < endSeconds;
-    });
-    const uniqueMonthAc = new Set(recentMonth.map(r => r.titleSlug)).size;
-
-    const dailySolved = Math.max(uniqueTodayAc, calToday);
-    const weeklySolved = Math.max(uniqueWeekAc, calWeek);
-    const monthlySolved = Math.max(uniqueMonthAc, calMonth);
+    // Daily, weekly, and monthly counts are strictly calculated from cumulative total_solved
+    // minus old total count (daily_start_total baseline). They are NEVER taken from submissions.
+    const dailySolved = 0;
+    const weeklySolved = 0;
+    const monthlySolved = 0;
 
     const result = {
       status: 'OK',
@@ -492,20 +487,21 @@ function evaluateStudentContestProblems({
   const itemResults = [];
   
   let matchedContestEntry: any = null;
-  const num = contestNumber ? parseInt(contestNumber, 10) : null;
+  const targetNumMatch = (contestName || '').match(/\d+/);
+  const num = contestNumber ? parseInt(contestNumber, 10) : (targetNumMatch ? parseInt(targetNumMatch[0], 10) : null);
   const typeNorm = (contestType || '').toString().toUpperCase().trim();
   const searchTitle = contestName ? contestName.toLowerCase().trim() : '';
+  const isBiweeklyTarget = typeNorm.includes('BIWEEKLY') || searchTitle.includes('biweekly');
 
   if (contestHistory && Array.isArray(contestHistory)) {
     matchedContestEntry = contestHistory.find((c: any) => {
       if (!c.contestName) return false;
       const cNameLower = c.contestName.toLowerCase().trim();
-      if (searchTitle && cNameLower === searchTitle) return true;
+      if (searchTitle && (cNameLower === searchTitle || cNameLower.includes(searchTitle) || searchTitle.includes(cNameLower))) return true;
       if (num) {
         const numMatch = cNameLower.match(/\d+/);
         const entryNum = numMatch ? parseInt(numMatch[0], 10) : null;
         const entryIsBiweekly = cNameLower.includes('biweekly');
-        const isBiweeklyTarget = typeNorm.includes('BIWEEKLY') || searchTitle.includes('biweekly');
         if (entryNum === num && entryIsBiweekly === isBiweeklyTarget) return true;
       }
       return false;
@@ -513,7 +509,9 @@ function evaluateStudentContestProblems({
   }
 
   const contestProblemsSolvedCount = matchedContestEntry ? Number(matchedContestEntry.problemsSolved || 0) : 0;
-  const contestAttended = matchedContestEntry ? Boolean(matchedContestEntry.attended || contestProblemsSolvedCount > 0) : false;
+  const contestAttended = matchedContestEntry ? Boolean(matchedContestEntry.attended || contestProblemsSolvedCount > 0 || (matchedContestEntry.rank && Number(matchedContestEntry.rank) > 0)) : false;
+  const rawRank = matchedContestEntry ? (matchedContestEntry.rank ?? matchedContestEntry.ranking) : null;
+  const contestRank = rawRank && Number(rawRank) > 0 ? Math.round(Number(rawRank)) : null;
 
   const targetSlugs = new Set(contestItems.map((item: any) => item.resolved_slug).filter(Boolean));
   const recentAcMap = new Map();
@@ -562,11 +560,13 @@ function evaluateStudentContestProblems({
   return {
     contestAttended,
     contestProblemsSolvedCount,
+    contestRank,
     itemResults
   };
 }
 
 module.exports = {
+  extractLeetcodeUsername,
   fetchUserLeetcodeStats,
   checkStudentSolvedProblems,
   evaluateStudentContestProblems,

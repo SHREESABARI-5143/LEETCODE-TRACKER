@@ -238,7 +238,7 @@ async function runContestDiscoveryCycle() {
         const [syncCheck] = await pool.query(
           `SELECT COUNT(*) AS cnt FROM student_question_status sqs
            JOIN question_list_items qi ON sqs.question_list_item_id = qi.id
-           WHERE qi.question_list_id = ? AND sqs.checked_at > DATE_SUB(NOW(), INTERVAL 2 HOUR)`,
+           WHERE qi.question_list_id = ? AND sqs.checked_at > CURRENT_TIMESTAMP - INTERVAL '2 hours'`,
           [contestId]
         );
 

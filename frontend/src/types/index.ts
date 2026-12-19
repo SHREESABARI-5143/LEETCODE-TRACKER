@@ -107,6 +107,7 @@ export interface Student {
   yearRank?: number;
   sectionRank?: number;
   proctorGroupRank?: number;
+  idChangeCount?: number;
 }
 
 export interface Snapshot {

@@ -1,5 +1,5 @@
 import React, { useState, useEffect } from 'react';
-import { FileText, Download, TrendingUp } from 'lucide-react';
+import { FileText, Download, TrendingUp, ChevronDown, RefreshCw } from 'lucide-react';
 import { reportsApi } from '../../api/client';
 import { useAuthStore } from '../../store/authStore';
 import { 
@@ -86,6 +86,35 @@ export default function Reports() {
     fetchReports();
   }, [reportType]);
 
+  const [downloadingYear, setDownloadingYear] = useState<number | 'all' | null>(null);
+  const [showProctorDropdown, setShowProctorDropdown] = useState(false);
+
+  const handleDownloadProctorExcel = async (year: number | 'all') => {
+    setDownloadingYear(year);
+    setShowProctorDropdown(false);
+    try {
+      const yearParam = year === 'all' ? 'year=all' : `year=${year}`;
+      const res = await fetch(`/api/v1/analytics/proctors/export?${yearParam}`, {
+        headers: { Authorization: `Bearer ${useAuthStore.getState().token}` }
+      });
+      if (!res.ok) throw new Error('Download failed');
+      const blob = await res.blob();
+      const url = window.URL.createObjectURL(blob);
+      const link = document.createElement('a');
+      link.href = url;
+      link.download = year === 'all' ? 'Proctors_Report_All_Years.xlsx' : `Proctors_Report_Year_${year}.xlsx`;
+      document.body.appendChild(link);
+      link.click();
+      link.remove();
+      window.URL.revokeObjectURL(url);
+    } catch (err) {
+      console.error(err);
+      alert('Failed to download Year Proctors report.');
+    } finally {
+      setDownloadingYear(null);
+    }
+  };
+
   const handleExport = () => {
     const url = reportsApi.getExportUrl();
     const link = document.createElement('a');
@@ -140,7 +169,7 @@ export default function Reports() {
           </h1>
           <p className="text-sm mt-1 text-gray-500">{today}</p>
         </div>
-        <div className="flex gap-3">
+        <div className="flex flex-wrap items-center gap-3">
           <div className="flex rounded-lg overflow-hidden border border-gray-200 bg-white">
             {(['daily','weekly','monthly'] as const).map(t => (
               <button key={t} onClick={() => setReportType(t)}
@@ -149,6 +178,52 @@ export default function Reports() {
               </button>
             ))}
           </div>
+
+          {/* Year Proctors Report Dropdown */}
+          <div className="relative">
+            <button
+              onClick={() => setShowProctorDropdown(!showProctorDropdown)}
+              disabled={downloadingYear !== null}
+              className="px-3.5 py-1.5 rounded-xl border border-amber-300 bg-amber-50 hover:bg-amber-100 text-[#92400E] text-xs font-bold flex items-center gap-1.5 shadow-sm transition-all cursor-pointer"
+              title="Download single Excel file containing all proctors for a year with separate sheets"
+            >
+              {downloadingYear !== null ? (
+                <RefreshCw size={13} className="animate-spin text-[#92400E]" />
+              ) : (
+                <Download size={13} />
+              )}
+              <span>Proctors Report (.xlsx)</span>
+              <ChevronDown size={13} />
+            </button>
+
+            {showProctorDropdown && (
+              <div className="absolute right-0 mt-1 w-52 bg-white border border-[#E5E7EB] rounded-xl shadow-xl z-50 py-1 animate-fade-in">
+                <div className="px-3 py-1.5 text-[11px] font-bold text-[#6B7280] border-b border-[#F3F4F6]">
+                  Separate sheet per proctor (.xlsx)
+                </div>
+                {[1, 2, 3, 4].map(y => (
+                  <button
+                    key={y}
+                    onClick={() => handleDownloadProctorExcel(y)}
+                    className="w-full text-left px-3 py-2 text-xs font-semibold text-[#1F2933] hover:bg-amber-50 hover:text-[#92400E] flex items-center justify-between transition-colors"
+                  >
+                    <span>{y === 1 ? '1st' : y === 2 ? '2nd' : y === 3 ? '3rd' : '4th'} Year Proctors</span>
+                    <Download size={12} className="opacity-60" />
+                  </button>
+                ))}
+                <div className="border-t border-[#F3F4F6] mt-1 pt-1">
+                  <button
+                    onClick={() => handleDownloadProctorExcel('all')}
+                    className="w-full text-left px-3 py-2 text-xs font-bold text-[#C58A22] hover:bg-[#FFF9EC] flex items-center justify-between transition-colors"
+                  >
+                    <span>All Years Proctors</span>
+                    <Download size={12} />
+                  </button>
+                </div>
+              </div>
+            )}
+          </div>
+
           <button onClick={handleExport} className="btn btn-secondary btn-sm flex items-center gap-1.5 shadow-sm cursor-pointer">
             <Download size={14}/> Export Excel
           </button>

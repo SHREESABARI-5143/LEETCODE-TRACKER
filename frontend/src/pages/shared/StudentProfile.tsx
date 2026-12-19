@@ -16,13 +16,15 @@ import {
   Search,
   Globe,
   Zap,
+  History,
+  ArrowRight,
 } from 'lucide-react';
 import { toast } from 'react-hot-toast';
 import { useAuthStore } from '../../store/authStore';
 import ActivityHeatmap from '../../components/ui/ActivityHeatmap';
 import DifficultyBar from '../../components/ui/DifficultyBar';
 import RatingBadge from '../../components/ui/RatingBadge';
-import { formatDate } from '../../utils/helpers';
+import { formatDate, formatDateTime } from '../../utils/helpers';
 import {
   LineChart,
   Line,
@@ -93,6 +95,17 @@ interface StudentDetails {
     date: string;
     submissionCount: number;
     problemsSolved: number;
+  }[];
+  idChangeCount?: number;
+  idChangeHistory?: {
+    id: number;
+    oldUsername: string | null;
+    newUsername: string;
+    oldProfileUrl: string;
+    newProfileUrl: string;
+    source: string;
+    changedBy: string | null;
+    changedAt: string;
   }[];
 }
 
@@ -213,7 +226,9 @@ export default function StudentProfile() {
               date: sn.date,
               submissionCount: 0,
               problemsSolved: sn.totalSolved
-            }))
+            })),
+        idChangeCount: Number(st.idChangeCount) || 0,
+        idChangeHistory: Array.isArray(st.idChangeHistory) ? st.idChangeHistory : [],
       };
 
       setStudent(mapped);
@@ -252,7 +267,10 @@ export default function StudentProfile() {
     const toastId = toast.loading('Updating LeetCode username & syncing live data...');
 
     try {
-      await studentsApi.updateStudent(student.id, { leetcode_username: finalUsername });
+      await studentsApi.updateStudent(student.id, {
+        leetcode_username: finalUsername,
+        profile_link: `https://leetcode.com/u/${finalUsername}/`
+      });
       await studentsApi.syncStudent(student.id);
       await loadProfile();
       setIsEditModalOpen(false);
@@ -353,7 +371,9 @@ export default function StudentProfile() {
       Solved: c.problemsSolved,
     }));
 
-  const leetcodeUrl = student.leetcodeProfileUrl || `https://leetcode.com/u/${student.leetcodeUsername}/`;
+  const leetcodeUrl = student.leetcodeUsername && !student.leetcodeUsername.startsWith('NIL_')
+    ? `https://leetcode.com/u/${student.leetcodeUsername}/`
+    : (student.leetcodeProfileUrl || '#');
 
   return (
     <div className="space-y-6 animate-fade-in max-w-7xl mx-auto pb-10">
@@ -455,6 +475,17 @@ export default function StudentProfile() {
                   <span className="px-2 py-0.5 rounded text-xs font-medium bg-[#F3F4F6] text-[#6B7280]">
                     Batch {student.batch}
                   </span>
+                  <a
+                    href="#id-change-history"
+                    className={`px-2 py-0.5 rounded text-xs font-semibold inline-flex items-center gap-1 no-underline ${
+                      (student.idChangeCount || 0) > 0
+                        ? 'bg-[#FDF8EC] text-[#C58A22] border border-[#C58A22]/25'
+                        : 'bg-[#F3F4F6] text-[#6B7280]'
+                    }`}
+                    title="View LeetCode account ID change log"
+                  >
+                    <History size={11} /> ID Changes: {student.idChangeCount ?? 0}
+                  </a>
                 </div>
               </div>
 
@@ -653,6 +684,121 @@ export default function StudentProfile() {
       {/* Activity Heatmap */}
       <div className="rounded-2xl p-5 card bg-white border border-[#E5E7EB]">
         <ActivityHeatmap activity={activityList} weeks={26} />
+      </div>
+
+      {/* LeetCode Account ID Change History */}
+      <div id="id-change-history" className="rounded-2xl card bg-white border border-[#E5E7EB] overflow-hidden">
+        <div className="px-5 py-3.5 border-b border-[#E5E7EB] bg-[#FAFAFA] flex flex-col sm:flex-row sm:items-center justify-between gap-2">
+          <div className="flex items-center gap-2">
+            <h3 className="text-sm font-bold text-[#1F2933] flex items-center gap-1.5">
+              <History size={15} className="text-[#C58A22]" /> LeetCode Account ID Change History
+            </h3>
+            <span
+              className={`px-2 py-0.5 rounded-full text-[11px] font-bold ${
+                (student.idChangeCount || 0) > 0
+                  ? 'bg-[#FDF8EC] text-[#C58A22] border border-[#C58A22]/25'
+                  : 'bg-[#F3F4F6] text-[#6B7280]'
+              }`}
+            >
+              Total Changes: {student.idChangeCount ?? 0}
+            </span>
+          </div>
+
+          <div className="text-xs text-[#6B7280] flex items-center gap-1.5">
+            <span>Current Account ID:</span>
+            <a
+              href={leetcodeUrl}
+              target="_blank"
+              rel="noopener noreferrer"
+              className="font-mono font-semibold text-[#C58A22] hover:underline inline-flex items-center gap-1"
+            >
+              @{student.leetcodeUsername} <ExternalLink size={10} />
+            </a>
+          </div>
+        </div>
+
+        {(student.idChangeHistory || []).length === 0 ? (
+          <div className="px-5 py-6 text-center text-xs text-[#6B7280]">
+            No LeetCode account ID changes recorded yet for <span className="font-mono font-semibold text-[#1F2933]">@{student.leetcodeUsername}</span> (Total changes: 0).
+          </div>
+        ) : (
+          <div className="overflow-x-auto">
+            <table className="data-table w-full text-xs">
+              <thead className="bg-[#F9FAFB] text-[#6B7280] border-b border-[#E5E7EB]">
+                <tr>
+                  <th className="py-2.5 px-4 text-left">#</th>
+                  <th className="py-2.5 px-3 text-left">Date & Time</th>
+                  <th className="py-2.5 px-3 text-left">Previous Account ID</th>
+                  <th className="py-2.5 px-3 text-left">New Account ID</th>
+                  <th className="py-2.5 px-4 text-right">Source / Updated By</th>
+                </tr>
+              </thead>
+              <tbody className="divide-y divide-[#E5E7EB]">
+                {(student.idChangeHistory || []).map((log, idx, arr) => {
+                  const sourceLabel =
+                    log.source === 'bulk_list_update'
+                      ? 'Bulk List Update'
+                      : log.source === 'excel_import'
+                      ? 'Excel Import'
+                      : log.source === 'historical_db_analysis'
+                      ? 'Historical DB Audit'
+                      : 'Manual Edit';
+                  return (
+                    <tr key={log.id} className="hover:bg-[#F9FAFB]">
+                      <td className="py-2.5 px-4 font-mono text-[#6B7280]">#{arr.length - idx}</td>
+                      <td className="py-2.5 px-3 text-[#1F2933] font-mono whitespace-nowrap">
+                        {formatDateTime(log.changedAt)}
+                      </td>
+                      <td className="py-2.5 px-3">
+                        {log.oldUsername ? (
+                          log.oldUsername.startsWith('NIL_') ? (
+                            <span className="font-mono text-[#9CA3AF]">{log.oldUsername}</span>
+                          ) : (
+                            <a
+                              href={log.oldProfileUrl || `https://leetcode.com/u/${log.oldUsername}/`}
+                              target="_blank"
+                              rel="noopener noreferrer"
+                              className="font-mono text-[#6B7280] hover:text-[#1F2933] hover:underline inline-flex items-center gap-1"
+                            >
+                              @{log.oldUsername} <ExternalLink size={10} />
+                            </a>
+                          )
+                        ) : (
+                          <span className="text-[#9CA3AF]">-</span>
+                        )}
+                      </td>
+                      <td className="py-2.5 px-3">
+                        <span className="inline-flex items-center gap-1.5">
+                          <ArrowRight size={11} className="text-[#C58A22]" />
+                          {log.newUsername.startsWith('NIL_') ? (
+                            <span className="font-mono font-semibold text-[#6B7280]">{log.newUsername}</span>
+                          ) : (
+                            <a
+                              href={log.newProfileUrl || `https://leetcode.com/u/${log.newUsername}/`}
+                              target="_blank"
+                              rel="noopener noreferrer"
+                              className="font-mono font-semibold text-[#C58A22] hover:underline inline-flex items-center gap-1"
+                            >
+                              @{log.newUsername} <ExternalLink size={10} />
+                            </a>
+                          )}
+                        </span>
+                      </td>
+                      <td className="py-2.5 px-4 text-right text-[#4B5563]">
+                        <span className="px-2 py-0.5 rounded bg-[#F3F4F6] text-[11px] font-medium">
+                          {sourceLabel}
+                        </span>
+                        {log.changedBy && (
+                          <span className="ml-1.5 text-[11px] text-[#6B7280]">by {log.changedBy}</span>
+                        )}
+                      </td>
+                    </tr>
+                  );
+                })}
+              </tbody>
+            </table>
+          </div>
+        )}
       </div>
 
       {/* Contest Results Table with Search Bar */}

@@ -19,22 +19,21 @@ interface NavItem {
 }
 
 const NAV_ITEMS: NavItem[] = [
-  // Admin
+  // Admin & HOD Navigation
   { label: 'Dashboard',     path: '/admin',          icon: <LayoutDashboard size={18} />, roles: ['admin'] },
-  { label: 'Users',         path: '/admin/users',    icon: <Users size={18} />,           roles: ['admin'] },
-  { label: 'Department',    path: '/admin/dept',     icon: <BookOpen size={18} />,        roles: ['admin'] },
-  // HOD
   { label: 'Dashboard',     path: '/hod',            icon: <LayoutDashboard size={18} />, roles: ['hod'] },
-  { label: '1st Year',      path: '/hod/year/1',     icon: <BookOpen size={18} />,        roles: ['hod'] },
-  { label: '2nd Year',      path: '/hod/year/2',     icon: <BookOpen size={18} />,        roles: ['hod'] },
-  { label: '3rd Year',      path: '/hod/year/3',     icon: <BookOpen size={18} />,        roles: ['hod'] },
-  { label: '4th Year',      path: '/hod/year/4',     icon: <BookOpen size={18} />,        roles: ['hod'] },
-  { label: 'Leaderboard',   path: '/hod/leaderboard',icon: <Trophy size={18} />,          roles: ['hod'] },
-  { label: 'Daily Rankings', path: '/hod/daily',     icon: <Star size={18} />,            roles: ['hod'] },
-  { label: 'Contests',      path: '/hod/contests',   icon: <BarChart3 size={18} />,       roles: ['hod'] },
-  { label: 'Proctors',      path: '/hod/proctors',   icon: <ShieldCheck size={18} />,     roles: ['hod'] },
-  { label: 'Reports',       path: '/hod/reports',    icon: <FileText size={18} />,        roles: ['hod'] },
-  { label: 'Import Students', path: '/hod/import',   icon: <Upload size={18} />,          roles: ['hod'] },
+  { label: '1st Year',      path: '/hod/year/1',     icon: <BookOpen size={18} />,        roles: ['admin', 'hod'] },
+  { label: '2nd Year',      path: '/hod/year/2',     icon: <BookOpen size={18} />,        roles: ['admin', 'hod'] },
+  { label: '3rd Year',      path: '/hod/year/3',     icon: <BookOpen size={18} />,        roles: ['admin', 'hod'] },
+  { label: '4th Year',      path: '/hod/year/4',     icon: <BookOpen size={18} />,        roles: ['admin', 'hod'] },
+  { label: 'Leaderboard',   path: '/hod/leaderboard',icon: <Trophy size={18} />,          roles: ['admin', 'hod'] },
+  { label: 'Daily Rankings', path: '/hod/daily',     icon: <Star size={18} />,            roles: ['admin', 'hod'] },
+  { label: 'Contests',      path: '/hod/contests',   icon: <BarChart3 size={18} />,       roles: ['admin', 'hod'] },
+  { label: 'Proctors',      path: '/hod/proctors',   icon: <ShieldCheck size={18} />,     roles: ['admin', 'hod'] },
+  { label: 'Reports',       path: '/hod/reports',    icon: <FileText size={18} />,        roles: ['admin', 'hod'] },
+  { label: 'Import Students', path: '/hod/import',   icon: <Upload size={18} />,          roles: ['admin', 'hod'] },
+  { label: 'Staff Accounts',path: '/admin/users',    icon: <Users size={18} />,           roles: ['admin'] },
+  { label: 'Departments',   path: '/admin/dept',     icon: <ShieldCheck size={18} />,     roles: ['admin'] },
   // Proctor
   { label: 'Dashboard',     path: '/proctor',        icon: <LayoutDashboard size={18} />, roles: ['proctor'] },
   { label: 'My Students',   path: '/proctor/students', icon: <Users size={18} />,         roles: ['proctor'] },

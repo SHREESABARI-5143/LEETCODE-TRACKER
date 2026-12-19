@@ -44,10 +44,10 @@ async function getOverallReport(scope) {
 
   // Trend data over last 30 days
   const [trendRows] = await pool.query(
-    `SELECT DATE_FORMAT(rs.snapshot_date, '%Y-%m-%d') as date, SUM(rs.total_solved) as total_solved
+    `SELECT TO_CHAR(rs.snapshot_date, 'YYYY-MM-DD') as date, SUM(rs.total_solved) as total_solved
      FROM ranking_snapshots rs
      JOIN students s ON rs.student_id = s.id
-     ${whereSql} AND rs.snapshot_date >= DATE_SUB(CURDATE(), INTERVAL 30 DAY)
+     ${whereSql} AND rs.snapshot_date >= CURRENT_DATE - INTERVAL '30 days'
      GROUP BY rs.snapshot_date
      ORDER BY rs.snapshot_date ASC`,
     params
@@ -60,12 +60,14 @@ async function getOverallReport(scope) {
 
   // Contest Attendance over last 5 contests
   const [contestRows] = await pool.query(
-    `SELECT cr.contest_slug, MAX(cr.contest_name) as contest_name, COUNT(DISTINCT cr.student_id) as attended_count
-     FROM contest_results cr
-     JOIN students s ON cr.student_id = s.id
+    `SELECT ql.id::text AS contest_slug, MAX(ql.name) AS contest_name, COUNT(DISTINCT sqs.student_id) AS attended_count
+     FROM question_lists ql
+     JOIN question_list_items qli ON ql.id = qli.question_list_id
+     LEFT JOIN student_question_status sqs ON qli.id = sqs.question_list_item_id AND sqs.solved = true
+     LEFT JOIN students s ON sqs.student_id = s.id
      ${whereSql}
-     GROUP BY cr.contest_slug
-     ORDER BY MAX(cr.contest_date) DESC
+     GROUP BY ql.id
+     ORDER BY ql.id DESC
      LIMIT 5`,
     params
   );
@@ -137,10 +139,10 @@ async function getYearWiseReport(scope) {
 
     // Get contest attendance for the year
     const [attendanceRows] = await pool.query(
-      `SELECT COUNT(DISTINCT cr.student_id) as attended_count
-       FROM contest_results cr
-       JOIN students s ON cr.student_id = s.id
-       ${whereSql}`,
+      `SELECT COUNT(DISTINCT sqs.student_id) as attended_count
+       FROM student_question_status sqs
+       JOIN students s ON sqs.student_id = s.id
+       ${whereSql} AND sqs.solved = true`,
       params
     );
     const attendedCount = parseInt(attendanceRows[0]?.attended_count) || 0;
@@ -195,10 +197,10 @@ async function getDepartmentComparisonReport() {
 
   // We need attendance percentage per department
   const [attendanceDepts] = await pool.query(
-    `SELECT d.id, COUNT(DISTINCT cr.student_id) as attended_count
+    `SELECT d.id, COUNT(DISTINCT sqs.student_id) as attended_count
      FROM departments d
      LEFT JOIN students s ON d.id = s.department_id
-     LEFT JOIN contest_results cr ON s.id = cr.student_id
+     LEFT JOIN student_question_status sqs ON s.id = sqs.student_id AND sqs.solved = true
      GROUP BY d.id`
   );
   
@@ -231,15 +233,20 @@ async function getDailyTopPerformers(scope, period = 'today') {
   const years = [1, 2, 3, 4];
   const yearLabels = { 1: '1st Year', 2: '2nd Year', 3: '3rd Year', 4: '4th Year' };
   const results = [];
+  const todayStr = new Date().toISOString().split('T')[0];
 
-  const sortCol = period === '7d' ? 'ls.weekly_solved' : period === '30d' ? 'ls.monthly_solved' : 'ls.daily_solved';
+  const sortCol = period === '7d'
+    ? 'ls.weekly_solved'
+    : period === '30d'
+    ? 'ls.monthly_solved'
+    : `(CASE WHEN ls.baseline_cycle = TO_CHAR(CURRENT_DATE, 'YYYY-MM-DD') THEN COALESCE(ls.daily_solved, 0) ELSE 0 END)`;
 
   for (const y of years) {
     const { whereSql, params } = scope.buildStudentWhere('s', ['s.year_of_study = ?'], [y]);
 
     const [performers] = await pool.query(
       `SELECT s.id, s.name, s.roll_number, s.leetcode_username, ls.total_solved, ls.ranking, ls.contest_global_rank,
-              ls.daily_solved, ls.weekly_solved, ls.monthly_solved,
+              ls.daily_solved, ls.daily_start_total, ls.weekly_solved, ls.monthly_solved, ls.baseline_cycle,
               ls.easy_solved, ls.medium_solved, ls.hard_solved
        FROM students s
        JOIN leetcode_stats ls ON s.id = ls.student_id
@@ -249,26 +256,67 @@ async function getDailyTopPerformers(scope, period = 'today') {
       params
     );
 
+    const studentIds = performers.map(p => p.id);
+    const breakdownMap = new Map();
+
+    if (studentIds.length > 0 && (period === '7d' || period === 'today')) {
+      const [actRows] = await pool.query(`
+        SELECT student_id, TO_CHAR(activity_date, 'YYYY-MM-DD') AS act_date, solved_count
+        FROM daily_activity
+        WHERE student_id IN (${studentIds.map(() => '?').join(',')})
+          AND activity_date >= CURRENT_DATE - INTERVAL '6 days' AND activity_date <= CURRENT_DATE
+        ORDER BY activity_date ASC
+      `, studentIds);
+
+      for (const r of actRows) {
+        if (!breakdownMap.has(r.student_id)) breakdownMap.set(r.student_id, []);
+        breakdownMap.get(r.student_id).push({
+          date: r.act_date,
+          solved: Number(r.solved_count)
+        });
+      }
+    }
+
     results.push({
       year: y,
       label: yearLabels[y],
-      performers: performers.map(p => ({
-        id: p.id,
-        name: p.name,
-        rollNumber: p.roll_number,
-        registerNo: p.roll_number,
-        leetcodeUsername: p.leetcode_username,
-        totalSolved: p.total_solved,
-        dailySolved: p.daily_solved,
-        weeklySolved: p.weekly_solved,
-        monthlySolved: p.monthly_solved,
-        solvedInPeriod: period === '7d' ? p.weekly_solved : period === '30d' ? p.monthly_solved : p.daily_solved,
-        ranking: p.contest_global_rank || p.ranking,
-        contestGlobalRank: p.contest_global_rank,
-        easy: p.easy_solved,
-        medium: p.medium_solved,
-        hard: p.hard_solved
-      }))
+      performers: performers.map(p => {
+        const liveDaily = p.baseline_cycle === todayStr
+          ? Math.max(0, (Number(p.total_solved) || 0) - (Number(p.daily_start_total) || 0))
+          : 0;
+        const studentDays = [...(breakdownMap.get(p.id) || [])];
+        const todayEntry = studentDays.find(d => d.date === todayStr);
+        if (todayEntry) {
+          todayEntry.solved = Math.max(todayEntry.solved, liveDaily);
+        } else if (liveDaily > 0) {
+          studentDays.push({ date: todayStr, solved: liveDaily });
+        }
+
+        const count = period === '7d'
+          ? Math.max(Number(p.weekly_solved || 0), studentDays.reduce((a, b) => a + b.solved, 0))
+          : period === '30d'
+          ? Number(p.monthly_solved || 0)
+          : liveDaily;
+
+        return {
+          id: p.id,
+          name: p.name,
+          rollNumber: p.roll_number,
+          registerNo: p.roll_number,
+          leetcodeUsername: p.leetcode_username,
+          totalSolved: p.total_solved,
+          dailySolved: liveDaily,
+          weeklySolved: Number(p.weekly_solved || 0),
+          monthlySolved: Number(p.monthly_solved || 0),
+          solvedInPeriod: count,
+          recentDays: studentDays,
+          ranking: p.contest_global_rank || p.ranking,
+          contestGlobalRank: p.contest_global_rank,
+          easy: p.easy_solved,
+          medium: p.medium_solved,
+          hard: p.hard_solved
+        };
+      })
     });
   }
 

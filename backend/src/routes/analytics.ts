@@ -68,6 +68,8 @@ router.get('/students/:studentId/contest-history', contestController.getStudentC
 router.get('/students/:studentId/contest-report', contestController.exportStudentContestReport);
 
 // Proctor Endpoints (Live DB Data)
+router.get('/proctors/export', proctorController.exportYearProctorsExcel);
+router.get('/proctors/:proctorId/export', proctorController.exportYearProctorsExcel);
 router.get('/proctors', proctorController.getProctorPerformance);
 router.get('/proctors/me', proctorController.getMyProctorDashboard);
 

@@ -32,7 +32,7 @@ export default function StudentDashboard() {
     setLoading(true);
     setError('');
     try {
-      const studentId = user?.studentId || user?.id || 1;
+      const studentId = (user as any)?.studentId || user?.id || 1;
       const res = await fetch(`${API}/students/${studentId}/profile`, {
         headers: { Authorization: `Bearer ${token}` }
       });

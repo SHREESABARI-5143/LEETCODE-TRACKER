@@ -1,307 +1,448 @@
-const mysql = require('mysql2/promise');
+const { Pool } = require('pg');
 require('dotenv').config();
 
-const pool = mysql.createPool({
-  host: process.env.DB_HOST || 'localhost',
-  port: parseInt(process.env.DB_PORT || '3306'),
-  user: process.env.DB_USER || 'root',
-  password: process.env.DB_PASSWORD || '',
-  database: process.env.DB_NAME || 'leetcode_tracker',
-  waitForConnections: true,
-  connectionLimit: 30,
-  queueLimit: 0,
-  enableKeepAlive: true,
-  keepAliveInitialDelay: 0
+// PostgreSQL Connection Pool using DATABASE_URL or environment variables
+// Use 127.0.0.1 to avoid Windows IPv6 resolution delay (::1)
+const rawDbUrl = process.env.DATABASE_URL || 'postgresql://postgres:postgrespassword@localhost:5432/codetrack_db?schema=public';
+const connectionString = rawDbUrl.includes('localhost') ? rawDbUrl.replace('localhost', '127.0.0.1') : rawDbUrl;
+
+const pool = new Pool({
+  connectionString,
+  max: 50,
+  idleTimeoutMillis: 30000,
+  connectionTimeoutMillis: 20000,
 });
 
-async function ensureColumnExists(conn, tableName, columnName, columnDef) {
-  try {
-    const [cols] = await conn.query(`SHOW COLUMNS FROM \`${tableName}\` LIKE '${columnName}'`);
-    if (cols.length === 0) {
-      await conn.query(`ALTER TABLE \`${tableName}\` ADD COLUMN ${columnName} ${columnDef}`);
-      console.log(`[DB Migration] Added column ${columnName} to ${tableName}`);
-    }
-  } catch (err) {
-    console.warn(`[DB Migration Notice] Column check ${tableName}.${columnName}:`, err.message);
-  }
+// Catch errors on idle clients so they don't terminate unexpectedly or cause unhandled rejections
+pool.on('error', (err: any) => {
+  console.error('[PostgreSQL Pool Error]:', err.message);
+});
+
+/**
+ * Helper to translate MySQL-style '?' placeholders into PostgreSQL '$1, $2, $3' placeholders.
+ */
+function translatePlaceholders(sql: string): string {
+  let paramIndex = 1;
+  return sql.replace(/\?/g, () => `$${paramIndex++}`);
 }
 
-async function ensureIndexExists(conn, tableName, indexName, indexDef) {
-  try {
-    const [indexes] = await conn.query(`SHOW INDEX FROM \`${tableName}\` WHERE Key_name = '${indexName}'`);
-    if (indexes.length === 0) {
-      await conn.query(`ALTER TABLE \`${tableName}\` ADD ${indexDef}`);
-      console.log(`[DB Migration] Added index ${indexName} to ${tableName}`);
-    }
-  } catch (err) {
-    // Index may already exist or have slight variation, ignore safely
-  }
+/**
+ * Helper to convert MySQL 'ON DUPLICATE KEY UPDATE' to PostgreSQL 'ON CONFLICT ... DO UPDATE SET'
+ */
+function translateQuerySyntax(sql: string): string {
+  let converted = sql;
+  
+  // Replace MySQL backticks with PostgreSQL quotes
+  converted = converted.replace(/`([^`]+)`/g, '"$1"');
+
+  // Replace NOW() and CURDATE()
+  converted = converted.replace(/NOW\(\)/gi, 'CURRENT_TIMESTAMP');
+  converted = converted.replace(/CURDATE\(\)/gi, 'CURRENT_DATE');
+
+  // Replace DATE_SUB(...) and DATE_FORMAT(...)
+  converted = converted.replace(/DATE_SUB\(([^,]+),\s*INTERVAL\s+(\d+)\s+DAY\)/gi, "($1 - INTERVAL '$2 days')");
+  converted = converted.replace(/DATE_SUB\(([^,]+),\s*INTERVAL\s+(\d+)\s+HOUR\)/gi, "($1 - INTERVAL '$2 hours')");
+  converted = converted.replace(/DATE_FORMAT\(([^,]+),\s*'%Y-%m-%d'\)/gi, "TO_CHAR($1, 'YYYY-MM-DD')");
+
+  // Replace boolean = 1 or = 0 comparisons for PostgreSQL
+  converted = converted.replace(/\b(is_active|solved|checksum_valid|needs_department_assignment)\s*=\s*1\b/gi, '$1 = true');
+  converted = converted.replace(/\b(is_active|solved|checksum_valid|needs_department_assignment)\s*=\s*0\b/gi, '$1 = false');
+
+  return converted;
 }
 
+/**
+ * Helper to process query SQL and parameters, expanding array arguments for IN (?) clauses
+ * and converting MySQL '?' placeholders to PostgreSQL '$1, $2, ...'.
+ */
+function processSqlAndParams(text: string, params?: any[]): { sql: string; queryParams?: any[] } {
+  let sql = translateQuerySyntax(text);
+  let queryParams = params;
+
+  if (queryParams && Array.isArray(queryParams)) {
+    let newParams: any[] = [];
+    let paramIdx = 0;
+    sql = sql.replace(/\?/g, () => {
+      if (paramIdx >= queryParams!.length) return '?';
+      const val = queryParams![paramIdx++];
+      if (Array.isArray(val)) {
+        if (val.length === 0) {
+          return 'NULL';
+        }
+        newParams.push(...val);
+        return val.map(() => '?').join(', ');
+      } else {
+        newParams.push(val);
+        return '?';
+      }
+    });
+    queryParams = newParams;
+    sql = translatePlaceholders(sql);
+  }
+
+  return { sql, queryParams };
+}
+
+/**
+ * Enhanced query method on pool supporting both array-style and standard postgres result returns
+ */
+const originalQuery = pool.query.bind(pool);
+
+pool.query = async function (text: any, params?: any): Promise<any> {
+  let sql = text;
+  let queryParams = params;
+
+  if (typeof text === 'string') {
+    const processed = processSqlAndParams(text, queryParams);
+    sql = processed.sql;
+    queryParams = processed.queryParams;
+  }
+
+  const result = await originalQuery(sql, queryParams);
+  // Return mysql2-style tuple array format [rows, fields] for code compatibility, while attaching pg result properties
+  const rows: any = result.rows || [];
+  rows.affectedRows = result.rowCount || 0;
+  rows.insertId = result.rows && result.rows[0] && result.rows[0].id ? result.rows[0].id : null;
+  rows.rowCount = result.rowCount || 0;
+  return [rows, result.fields || []];
+};
+
+/**
+ * Connection wrapper for transactions and explicit client acquisitions
+ */
+pool.getConnection = async function (): Promise<any> {
+  const client = await pool.connect();
+
+  const connWrapper = {
+    query: async function (text: any, params?: any): Promise<any> {
+      let sql = text;
+      let queryParams = params;
+      if (typeof text === 'string') {
+        const processed = processSqlAndParams(text, queryParams);
+        sql = processed.sql;
+        queryParams = processed.queryParams;
+      }
+      const result = await client.query(sql, queryParams);
+      const rows: any = result.rows || [];
+      rows.affectedRows = result.rowCount || 0;
+      rows.insertId = result.rows && result.rows[0] && result.rows[0].id ? result.rows[0].id : null;
+      rows.rowCount = result.rowCount || 0;
+      return [rows, result.fields || []];
+    },
+    beginTransaction: async function () {
+      await client.query('BEGIN');
+    },
+    commit: async function () {
+      await client.query('COMMIT');
+    },
+    rollback: async function () {
+      await client.query('ROLLBACK');
+    },
+    release: function () {
+      client.release();
+    }
+  };
+
+  return connWrapper;
+};
+
+/**
+ * PostgreSQL Schema Migrations
+ */
 async function runMigrations() {
-  console.log('[Database] Checking schema & executing idempotent migrations...');
+  console.log('[PostgreSQL] Checking schema & executing idempotent migrations...');
   const conn = await pool.getConnection();
 
   try {
+    await conn.query('BEGIN');
+
     // 1. departments
     await conn.query(`
       CREATE TABLE IF NOT EXISTS departments (
-        id INT AUTO_INCREMENT PRIMARY KEY,
+        id SERIAL PRIMARY KEY,
         name VARCHAR(120) NOT NULL UNIQUE,
         code VARCHAR(20) NOT NULL UNIQUE,
-        created_at DATETIME DEFAULT CURRENT_TIMESTAMP
-      ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
+        created_at TIMESTAMPTZ DEFAULT CURRENT_TIMESTAMP
+      );
     `);
 
     // 2. users
     await conn.query(`
       CREATE TABLE IF NOT EXISTS users (
-        id INT AUTO_INCREMENT PRIMARY KEY,
+        id SERIAL PRIMARY KEY,
         name VARCHAR(120) NOT NULL,
         email VARCHAR(150) NOT NULL UNIQUE,
         password_hash VARCHAR(255) NOT NULL,
-        role ENUM('ADMIN','PLACEMENT','HOD','PROCTOR') NOT NULL,
-        department_id INT DEFAULT NULL,
+        role VARCHAR(20) NOT NULL,
+        department_id INT DEFAULT NULL REFERENCES departments(id) ON DELETE SET NULL,
         is_active BOOLEAN NOT NULL DEFAULT TRUE,
-        last_login_at DATETIME DEFAULT NULL,
-        created_at DATETIME DEFAULT CURRENT_TIMESTAMP,
-        INDEX idx_user_role (role),
-        INDEX idx_user_dept (department_id)
-      ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
+        last_login_at TIMESTAMPTZ DEFAULT NULL,
+        created_at TIMESTAMPTZ DEFAULT CURRENT_TIMESTAMP
+      );
+      CREATE INDEX IF NOT EXISTS idx_user_role ON users (role);
+      CREATE INDEX IF NOT EXISTS idx_user_dept ON users (department_id);
     `);
 
-    // 3. students
+    // 3. proctors
+    await conn.query(`
+      CREATE TABLE IF NOT EXISTS proctors (
+        id SERIAL PRIMARY KEY,
+        user_id INT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+        full_name VARCHAR(150) NOT NULL,
+        normalized_name VARCHAR(150) NOT NULL UNIQUE,
+        designation VARCHAR(50) DEFAULT NULL,
+        department VARCHAR(50) DEFAULT NULL,
+        is_active BOOLEAN NOT NULL DEFAULT TRUE,
+        created_at TIMESTAMPTZ DEFAULT CURRENT_TIMESTAMP
+      );
+      CREATE INDEX IF NOT EXISTS idx_proctor_user ON proctors (user_id);
+      CREATE INDEX IF NOT EXISTS idx_proctor_normalized ON proctors (normalized_name);
+    `);
+
+    // 4. proctor_aliases
+    await conn.query(`
+      CREATE TABLE IF NOT EXISTS proctor_aliases (
+        id SERIAL PRIMARY KEY,
+        proctor_id INT NOT NULL REFERENCES proctors(id) ON DELETE CASCADE,
+        alias_normalized VARCHAR(150) NOT NULL UNIQUE,
+        created_at TIMESTAMPTZ DEFAULT CURRENT_TIMESTAMP
+      );
+      CREATE INDEX IF NOT EXISTS idx_alias ON proctor_aliases (alias_normalized);
+    `);
+
+    // 5. students
     await conn.query(`
       CREATE TABLE IF NOT EXISTS students (
-        id INT AUTO_INCREMENT PRIMARY KEY,
-        roll_number VARCHAR(30) NOT NULL,
+        id SERIAL PRIMARY KEY,
+        roll_number VARCHAR(30) NOT NULL UNIQUE,
         name VARCHAR(120) NOT NULL,
-        year_of_study TINYINT NOT NULL DEFAULT 1,
+        year_of_study SMALLINT NOT NULL DEFAULT 1,
         placement_status VARCHAR(50) NOT NULL DEFAULT 'Placement',
-        leetcode_username VARCHAR(120) NOT NULL,
-        profile_link VARCHAR(255) NOT NULL,
-        department_id INT DEFAULT NULL,
-        proctor_id INT DEFAULT NULL,
-        sync_status ENUM('Pending', 'Success', 'Failed') NOT NULL DEFAULT 'Pending',
-        last_synced_at DATETIME DEFAULT NULL,
+        leetcode_username VARCHAR(120) NOT NULL UNIQUE,
+        section VARCHAR(20) NOT NULL DEFAULT 'A',
+        department_id INT DEFAULT NULL REFERENCES departments(id) ON DELETE SET NULL,
+        proctor_id INT DEFAULT NULL REFERENCES proctors(id) ON DELETE SET NULL,
+        sync_status VARCHAR(20) NOT NULL DEFAULT 'Pending',
+        last_synced_at TIMESTAMPTZ DEFAULT NULL,
         needs_department_assignment BOOLEAN NOT NULL DEFAULT FALSE,
-        created_at DATETIME DEFAULT CURRENT_TIMESTAMP,
-        INDEX idx_year_of_study (year_of_study),
-        INDEX idx_roll_number (roll_number),
-        INDEX idx_leetcode_username (leetcode_username),
-        INDEX idx_sync_status (sync_status),
-        INDEX idx_student_dept (department_id),
-        INDEX idx_student_proctor (proctor_id)
-      ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
+        created_at TIMESTAMPTZ DEFAULT CURRENT_TIMESTAMP
+      );
+      ALTER TABLE students ADD COLUMN IF NOT EXISTS section VARCHAR(20) NOT NULL DEFAULT 'A';
+      CREATE INDEX IF NOT EXISTS idx_year_of_study ON students (year_of_study);
+      CREATE INDEX IF NOT EXISTS idx_roll_number ON students (roll_number);
+      CREATE INDEX IF NOT EXISTS idx_leetcode_username ON students (leetcode_username);
+      CREATE INDEX IF NOT EXISTS idx_sync_status ON students (sync_status);
+      CREATE INDEX IF NOT EXISTS idx_student_dept ON students (department_id);
+      CREATE INDEX IF NOT EXISTS idx_student_proctor ON students (proctor_id);
+      CREATE INDEX IF NOT EXISTS idx_student_section ON students (section);
     `);
 
-    await ensureColumnExists(conn, 'students', 'department_id', 'INT DEFAULT NULL');
-    await ensureColumnExists(conn, 'students', 'proctor_id', 'INT DEFAULT NULL');
-    await ensureColumnExists(conn, 'students', 'needs_department_assignment', 'BOOLEAN NOT NULL DEFAULT FALSE');
-    await ensureColumnExists(conn, 'students', 'placement_status', "VARCHAR(50) NOT NULL DEFAULT 'Placement'");
-    await ensureColumnExists(conn, 'students', 'roll_number', "VARCHAR(30) NOT NULL DEFAULT ''");
-    await ensureColumnExists(conn, 'students', 'year_of_study', 'TINYINT NOT NULL DEFAULT 1');
-    await ensureColumnExists(conn, 'students', 'profile_link', "VARCHAR(255) NOT NULL DEFAULT ''");
-    await ensureColumnExists(conn, 'students', 'sync_status', "ENUM('Pending', 'Success', 'Failed') NOT NULL DEFAULT 'Pending'");
-    await ensureColumnExists(conn, 'students', 'last_synced_at', 'DATETIME DEFAULT NULL');
-
-    // 4. leetcode_stats
+    // 6. leetcode_stats
     await conn.query(`
       CREATE TABLE IF NOT EXISTS leetcode_stats (
-        student_id INT PRIMARY KEY,
+        student_id INT PRIMARY KEY REFERENCES students(id) ON DELETE CASCADE,
         easy_solved INT NOT NULL DEFAULT 0,
         medium_solved INT NOT NULL DEFAULT 0,
         hard_solved INT NOT NULL DEFAULT 0,
         total_solved INT NOT NULL DEFAULT 0,
         ranking INT DEFAULT NULL,
-        contest_rating DECIMAL(10,2) DEFAULT NULL,
+        contest_rating NUMERIC(10,2) DEFAULT NULL,
         contest_global_rank INT DEFAULT NULL,
-        last_fetch_status ENUM('OK', 'RateLimited', 'ProfileNotFound', 'ParseError') NOT NULL DEFAULT 'OK',
+        daily_start_total INT NOT NULL DEFAULT 0,
+        baseline_cycle VARCHAR(20) DEFAULT NULL,
+        baseline_updated_at TIMESTAMPTZ DEFAULT NULL,
+        daily_solved INT DEFAULT NULL,
+        weekly_solved INT NOT NULL DEFAULT 0,
+        monthly_solved INT NOT NULL DEFAULT 0,
+        last_fetch_status VARCHAR(50) NOT NULL DEFAULT 'OK',
         last_fetch_error TEXT DEFAULT NULL,
         checksum_valid BOOLEAN NOT NULL DEFAULT TRUE,
-        updated_at DATETIME DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP,
-        FOREIGN KEY (student_id) REFERENCES students(id) ON DELETE CASCADE,
-        INDEX idx_total_solved (total_solved),
-        INDEX idx_ranking (ranking)
-      ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
+        updated_at TIMESTAMPTZ DEFAULT CURRENT_TIMESTAMP
+      );
+      CREATE INDEX IF NOT EXISTS idx_total_solved ON leetcode_stats (total_solved);
+      CREATE INDEX IF NOT EXISTS idx_ranking ON leetcode_stats (ranking);
     `);
 
-    await ensureColumnExists(conn, 'leetcode_stats', 'ranking', 'INT DEFAULT NULL');
-    await ensureColumnExists(conn, 'leetcode_stats', 'contest_rating', 'DECIMAL(10,2) DEFAULT NULL');
-    await ensureColumnExists(conn, 'leetcode_stats', 'contest_global_rank', 'INT DEFAULT NULL');
-    await ensureColumnExists(conn, 'leetcode_stats', 'daily_start_total', 'INT NOT NULL DEFAULT 0');
-    await ensureColumnExists(conn, 'leetcode_stats', 'baseline_cycle', 'VARCHAR(20) DEFAULT NULL');
-    await ensureColumnExists(conn, 'leetcode_stats', 'baseline_updated_at', 'DATETIME DEFAULT NULL');
-    await ensureColumnExists(conn, 'leetcode_stats', 'daily_solved', 'INT NOT NULL DEFAULT 0');
-    await ensureColumnExists(conn, 'leetcode_stats', 'weekly_solved', 'INT NOT NULL DEFAULT 0');
-    await ensureColumnExists(conn, 'leetcode_stats', 'monthly_solved', 'INT NOT NULL DEFAULT 0');
-    await ensureColumnExists(conn, 'leetcode_stats', 'last_fetch_status', "ENUM('OK', 'RateLimited', 'ProfileNotFound', 'ParseError') NOT NULL DEFAULT 'OK'");
-    await ensureColumnExists(conn, 'leetcode_stats', 'checksum_valid', 'BOOLEAN NOT NULL DEFAULT TRUE');
-
-    // Allow daily_solved to be NULL — NULL means "no valid 5:30 AM baseline captured yet".
-    // This is different from 0 (which means "solved nothing new today").
-    // We ALTER only if the column is currently NOT NULL, making the migration idempotent.
-    try {
-      const [cols] = await conn.query(`SHOW COLUMNS FROM leetcode_stats LIKE 'daily_solved'`);
-      if (cols.length > 0 && cols[0].Null === 'NO') {
-        await conn.query(`ALTER TABLE leetcode_stats MODIFY COLUMN daily_solved INT NULL DEFAULT NULL`);
-        console.log('[DB Migration] Made daily_solved nullable to support "no baseline" sentinel.');
-      }
-    } catch (e) {
-      console.warn('[DB Migration] Could not modify daily_solved nullability:', e.message);
-    }
-
-    // 5. ranking_snapshots
+    // 7. ranking_snapshots
     await conn.query(`
       CREATE TABLE IF NOT EXISTS ranking_snapshots (
-        id BIGINT AUTO_INCREMENT PRIMARY KEY,
-        student_id INT NOT NULL,
+        id BIGSERIAL PRIMARY KEY,
+        student_id INT NOT NULL REFERENCES students(id) ON DELETE CASCADE,
         snapshot_date DATE NOT NULL,
         ranking INT DEFAULT NULL,
         total_solved INT NOT NULL DEFAULT 0,
         easy_solved INT NOT NULL DEFAULT 0,
         medium_solved INT NOT NULL DEFAULT 0,
         hard_solved INT NOT NULL DEFAULT 0,
-        created_at DATETIME DEFAULT CURRENT_TIMESTAMP,
-        FOREIGN KEY (student_id) REFERENCES students(id) ON DELETE CASCADE,
-        UNIQUE KEY uq_student_date (student_id, snapshot_date),
-        INDEX idx_snapshot_date (snapshot_date),
-        INDEX idx_snapshot_student (student_id)
-      ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
+        created_at TIMESTAMPTZ DEFAULT CURRENT_TIMESTAMP,
+        CONSTRAINT uq_student_date UNIQUE (student_id, snapshot_date)
+      );
+      CREATE INDEX IF NOT EXISTS idx_snapshot_date ON ranking_snapshots (snapshot_date);
+      CREATE INDEX IF NOT EXISTS idx_snapshot_student ON ranking_snapshots (student_id);
     `);
 
-    // 6. question_lists
+    // 8. question_lists
     await conn.query(`
       CREATE TABLE IF NOT EXISTS question_lists (
-        id INT AUTO_INCREMENT PRIMARY KEY,
+        id SERIAL PRIMARY KEY,
         name VARCHAR(150) NOT NULL,
         contest_number INT DEFAULT NULL,
         contest_type VARCHAR(20) DEFAULT NULL,
-        department_id INT DEFAULT NULL,
-        created_at DATETIME DEFAULT CURRENT_TIMESTAMP,
-        INDEX idx_qlist_dept (department_id)
-      ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
+        department_id INT DEFAULT NULL REFERENCES departments(id) ON DELETE SET NULL,
+        created_at TIMESTAMPTZ DEFAULT CURRENT_TIMESTAMP
+      );
+      CREATE INDEX IF NOT EXISTS idx_qlist_dept ON question_lists (department_id);
     `);
-    await ensureColumnExists(conn, 'question_lists', 'department_id', 'INT DEFAULT NULL');
 
-    // 7. question_list_items
+    // 9. question_list_items
     await conn.query(`
       CREATE TABLE IF NOT EXISTS question_list_items (
-        id INT AUTO_INCREMENT PRIMARY KEY,
-        question_list_id INT NOT NULL,
+        id SERIAL PRIMARY KEY,
+        question_list_id INT NOT NULL REFERENCES question_lists(id) ON DELETE CASCADE,
         input_title VARCHAR(255) NOT NULL,
         resolved_slug VARCHAR(255) DEFAULT NULL,
         resolved_title VARCHAR(255) DEFAULT NULL,
-        difficulty ENUM('Easy', 'Medium', 'Hard') DEFAULT NULL,
-        resolution_status ENUM('Resolved', 'Ambiguous', 'Unresolved') NOT NULL DEFAULT 'Unresolved',
-        resolution_candidates JSON DEFAULT NULL,
-        created_at DATETIME DEFAULT CURRENT_TIMESTAMP,
-        FOREIGN KEY (question_list_id) REFERENCES question_lists(id) ON DELETE CASCADE,
-        INDEX idx_qitem_list (question_list_id)
-      ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
+        difficulty VARCHAR(20) DEFAULT NULL,
+        resolution_status VARCHAR(30) NOT NULL DEFAULT 'Unresolved',
+        resolution_candidates JSONB DEFAULT NULL,
+        created_at TIMESTAMPTZ DEFAULT CURRENT_TIMESTAMP
+      );
+      CREATE INDEX IF NOT EXISTS idx_qitem_list ON question_list_items (question_list_id);
     `);
 
-    // 8. student_question_status
+    // 10. student_question_status
     await conn.query(`
       CREATE TABLE IF NOT EXISTS student_question_status (
-        id INT AUTO_INCREMENT PRIMARY KEY,
-        student_id INT NOT NULL,
-        question_list_item_id INT NOT NULL,
+        id SERIAL PRIMARY KEY,
+        student_id INT NOT NULL REFERENCES students(id) ON DELETE CASCADE,
+        question_list_item_id INT NOT NULL REFERENCES question_list_items(id) ON DELETE CASCADE,
         solved BOOLEAN NOT NULL DEFAULT FALSE,
-        solved_at DATETIME DEFAULT NULL,
-        checked_at DATETIME DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP,
-        verified_via ENUM('recent_ac_submissions', 'graphql_progress_check') DEFAULT 'graphql_progress_check',
-        FOREIGN KEY (student_id) REFERENCES students(id) ON DELETE CASCADE,
-        FOREIGN KEY (question_list_item_id) REFERENCES question_list_items(id) ON DELETE CASCADE,
-        UNIQUE KEY uq_student_question (student_id, question_list_item_id),
-        INDEX idx_sqs_student (student_id),
-        INDEX idx_sqs_item (question_list_item_id)
-      ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
+        solved_at TIMESTAMPTZ DEFAULT NULL,
+        checked_at TIMESTAMPTZ DEFAULT CURRENT_TIMESTAMP,
+        verified_via VARCHAR(50) DEFAULT 'graphql_progress_check',
+        CONSTRAINT uq_student_question UNIQUE (student_id, question_list_item_id)
+      );
+      CREATE INDEX IF NOT EXISTS idx_sqs_student ON student_question_status (student_id);
+      CREATE INDEX IF NOT EXISTS idx_sqs_item ON student_question_status (question_list_item_id);
     `);
 
-    // 9. upload_history
+    // 10b. student_contest_ranks
+    await conn.query(`
+      CREATE TABLE IF NOT EXISTS student_contest_ranks (
+        id SERIAL PRIMARY KEY,
+        student_id INT NOT NULL REFERENCES students(id) ON DELETE CASCADE,
+        question_list_id INT NOT NULL REFERENCES question_lists(id) ON DELETE CASCADE,
+        contest_rank INT DEFAULT NULL,
+        score INT DEFAULT NULL,
+        finish_time INT DEFAULT NULL,
+        updated_at TIMESTAMPTZ DEFAULT CURRENT_TIMESTAMP,
+        CONSTRAINT uq_student_contest_rank UNIQUE (student_id, question_list_id)
+      );
+      CREATE INDEX IF NOT EXISTS idx_scr_student ON student_contest_ranks (student_id);
+      CREATE INDEX IF NOT EXISTS idx_scr_qlist ON student_contest_ranks (question_list_id);
+    `);
+
+    // 11. upload_history
     await conn.query(`
       CREATE TABLE IF NOT EXISTS upload_history (
-        id INT AUTO_INCREMENT PRIMARY KEY,
+        id SERIAL PRIMARY KEY,
         file_name VARCHAR(255) NOT NULL,
-        department_id INT DEFAULT NULL,
-        year_of_study TINYINT DEFAULT NULL,
+        department_id INT DEFAULT NULL REFERENCES departments(id) ON DELETE SET NULL,
+        year_of_study SMALLINT DEFAULT NULL,
         total_records INT NOT NULL DEFAULT 0,
         successful_records INT NOT NULL DEFAULT 0,
         failed_records INT NOT NULL DEFAULT 0,
-        error_report JSON DEFAULT NULL,
-        created_at DATETIME DEFAULT CURRENT_TIMESTAMP,
-        INDEX idx_upload_dept (department_id)
-      ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
-    `);
-    await ensureColumnExists(conn, 'upload_history', 'department_id', 'INT DEFAULT NULL');
-
-    // Migration hook: if legacy student rows exist without department_id, flag them needs_department_assignment
-    await conn.query(`
-      UPDATE students 
-      SET needs_department_assignment = TRUE 
-      WHERE department_id IS NULL AND needs_department_assignment = FALSE;
-    `);
-
-    // 10. proctors
-    await conn.query(`
-      CREATE TABLE IF NOT EXISTS proctors (
-        id INT AUTO_INCREMENT PRIMARY KEY,
-        user_id INT NOT NULL,
-        full_name VARCHAR(150) NOT NULL,
-        normalized_name VARCHAR(150) NOT NULL UNIQUE,
-        designation VARCHAR(50) DEFAULT NULL,
-        department VARCHAR(50) DEFAULT NULL,
-        is_active BOOLEAN NOT NULL DEFAULT TRUE,
-        created_at DATETIME DEFAULT CURRENT_TIMESTAMP,
-        INDEX idx_proctor_user (user_id),
-        INDEX idx_proctor_normalized (normalized_name)
-      ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
-    `);
-
-    // 11. proctor_aliases
-    await conn.query(`
-      CREATE TABLE IF NOT EXISTS proctor_aliases (
-        id INT AUTO_INCREMENT PRIMARY KEY,
-        proctor_id INT NOT NULL,
-        alias_normalized VARCHAR(150) NOT NULL UNIQUE,
-        created_at DATETIME DEFAULT CURRENT_TIMESTAMP,
-        FOREIGN KEY (proctor_id) REFERENCES proctors(id) ON DELETE CASCADE,
-        INDEX idx_alias (alias_normalized)
-      ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
+        error_report JSONB DEFAULT NULL,
+        created_at TIMESTAMPTZ DEFAULT CURRENT_TIMESTAMP
+      );
+      CREATE INDEX IF NOT EXISTS idx_upload_dept ON upload_history (department_id);
     `);
 
     // 12. proctor_assignment_history
     await conn.query(`
       CREATE TABLE IF NOT EXISTS proctor_assignment_history (
-        id INT AUTO_INCREMENT PRIMARY KEY,
-        student_id INT NOT NULL,
-        old_proctor_id INT DEFAULT NULL,
-        new_proctor_id INT NOT NULL,
+        id SERIAL PRIMARY KEY,
+        student_id INT NOT NULL REFERENCES students(id) ON DELETE CASCADE,
+        old_proctor_id INT DEFAULT NULL REFERENCES proctors(id) ON DELETE SET NULL,
+        new_proctor_id INT NOT NULL REFERENCES proctors(id) ON DELETE CASCADE,
         changed_by INT DEFAULT NULL,
         source VARCHAR(50) NOT NULL DEFAULT 'excel',
-        changed_at DATETIME DEFAULT CURRENT_TIMESTAMP,
-        FOREIGN KEY (student_id) REFERENCES students(id) ON DELETE CASCADE,
-        FOREIGN KEY (old_proctor_id) REFERENCES proctors(id) ON DELETE SET NULL,
-        FOREIGN KEY (new_proctor_id) REFERENCES proctors(id) ON DELETE CASCADE
-      ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
+        changed_at TIMESTAMPTZ DEFAULT CURRENT_TIMESTAMP
+      );
     `);
 
     // 13. import_logs
     await conn.query(`
       CREATE TABLE IF NOT EXISTS import_logs (
-        id INT AUTO_INCREMENT PRIMARY KEY,
+        id SERIAL PRIMARY KEY,
         uploaded_by INT DEFAULT NULL,
         file_name VARCHAR(255) NOT NULL,
         total INT NOT NULL DEFAULT 0,
         mapped INT NOT NULL DEFAULT 0,
         unmatched INT NOT NULL DEFAULT 0,
         errors INT NOT NULL DEFAULT 0,
-        created_at DATETIME DEFAULT CURRENT_TIMESTAMP
-      ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
+        created_at TIMESTAMPTZ DEFAULT CURRENT_TIMESTAMP
+      );
     `);
 
-    console.log('[Database] Migrations verified successfully.');
+    // 14. alerts
+    await conn.query(`
+      CREATE TABLE IF NOT EXISTS alerts (
+        id SERIAL PRIMARY KEY,
+        student_id INT NOT NULL REFERENCES students(id) ON DELETE CASCADE,
+        proctor_id INT DEFAULT NULL REFERENCES proctors(id) ON DELETE SET NULL,
+        department_id INT DEFAULT NULL REFERENCES departments(id) ON DELETE SET NULL,
+        alert_type VARCHAR(50) NOT NULL DEFAULT 'inactivity_3_days',
+        title VARCHAR(255) NOT NULL,
+        message TEXT NOT NULL,
+        status VARCHAR(20) NOT NULL DEFAULT 'Unacknowledged',
+        created_at TIMESTAMPTZ DEFAULT CURRENT_TIMESTAMP,
+        acknowledged_at TIMESTAMPTZ DEFAULT NULL
+      );
+      CREATE INDEX IF NOT EXISTS idx_alerts_student ON alerts (student_id);
+      CREATE INDEX IF NOT EXISTS idx_alerts_proctor ON alerts (proctor_id);
+      CREATE INDEX IF NOT EXISTS idx_alerts_dept ON alerts (department_id);
+      CREATE INDEX IF NOT EXISTS idx_alerts_status ON alerts (status);
+    `);
+
+    // 15. daily_activity
+    await conn.query(`
+      CREATE TABLE IF NOT EXISTS daily_activity (
+        id SERIAL PRIMARY KEY,
+        student_id INT NOT NULL REFERENCES students(id) ON DELETE CASCADE,
+        activity_date DATE NOT NULL,
+        solved_count INT NOT NULL DEFAULT 0,
+        submissions_count INT NOT NULL DEFAULT 0,
+        created_at TIMESTAMPTZ DEFAULT CURRENT_TIMESTAMP,
+        CONSTRAINT uq_student_activity_date UNIQUE (student_id, activity_date)
+      );
+      CREATE INDEX IF NOT EXISTS idx_daily_act_student ON daily_activity (student_id);
+      CREATE INDEX IF NOT EXISTS idx_daily_act_date ON daily_activity (activity_date);
+    `);
+
+    // 16. leetcode_id_history
+    await conn.query(`
+      CREATE TABLE IF NOT EXISTS leetcode_id_history (
+        id SERIAL PRIMARY KEY,
+        student_id INT NOT NULL REFERENCES students(id) ON DELETE CASCADE,
+        old_username VARCHAR(120) DEFAULT NULL,
+        new_username VARCHAR(120) NOT NULL,
+        old_profile_link VARCHAR(255) DEFAULT NULL,
+        new_profile_link VARCHAR(255) DEFAULT NULL,
+        changed_by INT DEFAULT NULL REFERENCES users(id) ON DELETE SET NULL,
+        source VARCHAR(50) NOT NULL DEFAULT 'manual',
+        changed_at TIMESTAMPTZ NOT NULL DEFAULT CURRENT_TIMESTAMP
+      );
+      CREATE INDEX IF NOT EXISTS idx_lc_hist_student ON leetcode_id_history (student_id);
+      CREATE INDEX IF NOT EXISTS idx_lc_hist_changed_at ON leetcode_id_history (changed_at DESC);
+    `);
+
+    await conn.query('COMMIT');
+    console.log('[PostgreSQL] Schema verified & migrations completed successfully.');
+  } catch (err) {
+    await conn.query('ROLLBACK');
+    console.error('[PostgreSQL Migration Error]:', err);
+    throw err;
   } finally {
     conn.release();
   }

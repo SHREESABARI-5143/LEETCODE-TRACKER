@@ -17,10 +17,10 @@ setInterval(() => {
   }
 }, 300000);
 
-// Global adaptive concurrency state
-let currentConcurrency = 50; // Main concurrency level tuned for sub-8s
-const MIN_CONCURRENCY = 20;
-const MAX_CONCURRENCY = 60;
+// Global adaptive concurrency state tuned for fast, rate-limit-free LeetCode fetches
+let currentConcurrency = 40;
+const MIN_CONCURRENCY = 15;
+const MAX_CONCURRENCY = 65;
 let consecutiveSuccessRuns = 0;
 
 /**
@@ -62,25 +62,31 @@ async function flushStatsBuffer(statsRows) {
        ranking, contest_rating, contest_global_rank,
        last_fetch_status, last_fetch_error, checksum_valid, updated_at)
     VALUES ${placeholders.join(', ')}
-    ON DUPLICATE KEY UPDATE
-      easy_solved = VALUES(easy_solved),
-      medium_solved = VALUES(medium_solved),
-      hard_solved = VALUES(hard_solved),
-      total_solved = VALUES(total_solved),
-      daily_start_total = IF(baseline_cycle != VALUES(baseline_cycle) OR baseline_cycle IS NULL,
-                              VALUES(daily_start_total),
-                              daily_start_total),
-      baseline_cycle = VALUES(baseline_cycle),
-      daily_solved = VALUES(daily_solved),
-      weekly_solved = VALUES(weekly_solved),
-      monthly_solved = VALUES(monthly_solved),
-      ranking = VALUES(ranking),
-      contest_rating = VALUES(contest_rating),
-      contest_global_rank = VALUES(contest_global_rank),
-      last_fetch_status = VALUES(last_fetch_status),
-      last_fetch_error = VALUES(last_fetch_error),
-      checksum_valid = VALUES(checksum_valid),
-      updated_at = NOW()
+    ON CONFLICT (student_id) DO UPDATE SET
+      easy_solved = EXCLUDED.easy_solved,
+      medium_solved = EXCLUDED.medium_solved,
+      hard_solved = EXCLUDED.hard_solved,
+      total_solved = EXCLUDED.total_solved,
+      daily_start_total = CASE 
+                            WHEN leetcode_stats.baseline_cycle IS DISTINCT FROM EXCLUDED.baseline_cycle OR leetcode_stats.baseline_cycle IS NULL
+                            THEN EXCLUDED.daily_start_total
+                            ELSE leetcode_stats.daily_start_total
+                          END,
+      baseline_cycle = EXCLUDED.baseline_cycle,
+      daily_solved = GREATEST(0, EXCLUDED.total_solved - CASE 
+                            WHEN leetcode_stats.baseline_cycle IS DISTINCT FROM EXCLUDED.baseline_cycle OR leetcode_stats.baseline_cycle IS NULL
+                            THEN EXCLUDED.daily_start_total
+                            ELSE leetcode_stats.daily_start_total
+                          END),
+      weekly_solved = EXCLUDED.weekly_solved,
+      monthly_solved = EXCLUDED.monthly_solved,
+      ranking = EXCLUDED.ranking,
+      contest_rating = EXCLUDED.contest_rating,
+      contest_global_rank = EXCLUDED.contest_global_rank,
+      last_fetch_status = EXCLUDED.last_fetch_status,
+      last_fetch_error = EXCLUDED.last_fetch_error,
+      checksum_valid = EXCLUDED.checksum_valid,
+      updated_at = CURRENT_TIMESTAMP
   `;
 
   await pool.query(sql, values);
@@ -105,14 +111,14 @@ async function flushStudentStatusBuffer(statusRows) {
 
   if (successIds.length > 0) {
     await pool.query(
-      "UPDATE students SET sync_status = 'Success', last_synced_at = NOW() WHERE id IN (?)",
-      [successIds]
+      `UPDATE students SET sync_status = 'Success', last_synced_at = CURRENT_TIMESTAMP WHERE id IN (${successIds.map(() => '?').join(',')})`,
+      successIds
     );
   }
   if (failedIds.length > 0) {
     await pool.query(
-      "UPDATE students SET sync_status = 'Failed', last_synced_at = NOW() WHERE id IN (?)",
-      [failedIds]
+      `UPDATE students SET sync_status = 'Failed', last_synced_at = CURRENT_TIMESTAMP WHERE id IN (${failedIds.map(() => '?').join(',')})`,
+      failedIds
     );
   }
 }
@@ -127,7 +133,7 @@ async function flushSnapshotBuffer(snapshotRows) {
   const values = [];
 
   for (const s of snapshotRows) {
-    placeholders.push('(?, ?, ?, ?, ?, ?, ?, NOW())');
+    placeholders.push('(?, ?, ?, ?, ?, ?, ?, CURRENT_TIMESTAMP)');
     values.push(
       s.studentId,
       s.snapshotDate,
@@ -143,12 +149,12 @@ async function flushSnapshotBuffer(snapshotRows) {
     INSERT INTO ranking_snapshots 
       (student_id, snapshot_date, ranking, total_solved, easy_solved, medium_solved, hard_solved, created_at)
     VALUES ${placeholders.join(', ')}
-    ON DUPLICATE KEY UPDATE
-      ranking = VALUES(ranking),
-      total_solved = VALUES(total_solved),
-      easy_solved = VALUES(easy_solved),
-      medium_solved = VALUES(medium_solved),
-      hard_solved = VALUES(hard_solved)
+    ON CONFLICT (student_id, snapshot_date) DO UPDATE SET
+      ranking = EXCLUDED.ranking,
+      total_solved = EXCLUDED.total_solved,
+      easy_solved = EXCLUDED.easy_solved,
+      medium_solved = EXCLUDED.medium_solved,
+      hard_solved = EXCLUDED.hard_solved
   `;
 
   await pool.query(sql, values);
@@ -179,8 +185,8 @@ async function executeBatchSync(students, departmentId = null, onProgress = null
     const chunkIds = studentIds.slice(i, i + 500);
     const [existingRows] = await pool.query(
       `SELECT student_id, easy_solved, medium_solved, hard_solved, total_solved, daily_start_total, baseline_cycle, daily_solved, weekly_solved, monthly_solved, ranking, contest_rating, contest_global_rank 
-       FROM leetcode_stats WHERE student_id IN (?)`,
-      [chunkIds]
+       FROM leetcode_stats WHERE student_id IN (${chunkIds.map(() => '?').join(',')})`,
+      chunkIds
     );
     existingRows.forEach(r => existingMap.set(r.student_id, r));
   }
@@ -222,7 +228,7 @@ async function executeBatchSync(students, departmentId = null, onProgress = null
         if (statsResult.status === 'OK' && statsResult.data) {
           const d = statsResult.data;
           const existing = existingMap.get(student.id) || null;
-          const { dailyStartTotal, baselineCycle, dailySolved } = baselineService.resolveDailyBaseline(d.total_solved, existing, d.daily_solved);
+          const { dailyStartTotal, baselineCycle, dailySolved } = baselineService.resolveDailyBaseline(d.total_solved, existing);
 
           statsBuffer.push({
             studentId: student.id,
@@ -233,8 +239,8 @@ async function executeBatchSync(students, departmentId = null, onProgress = null
             dailyStartTotal,
             baselineCycle,
             dailySolved,
-            weeklySolved: d.weekly_solved || 0,
-            monthlySolved: d.monthly_solved || 0,
+            weeklySolved: existing ? Number(existing.weekly_solved || 0) : 0,
+            monthlySolved: existing ? Number(existing.monthly_solved || 0) : 0,
             ranking: d.ranking,
             contestRating: d.contest_rating,
             contestGlobalRank: d.contest_global_rank,
@@ -309,7 +315,8 @@ async function executeBatchSync(students, departmentId = null, onProgress = null
   // 4. Capture daily ranking snapshots aggregated for department / global
   try {
     await rankingSnapshotService.captureDailySnapshot(departmentId);
-  } catch (snapErr) {
+    await baselineService.recalculateRollingStats();
+  } catch (snapErr: any) {
     console.warn('[SyncEngine] Daily snapshot capture notice:', snapErr.message);
   }
 
@@ -455,11 +462,11 @@ async function evaluateQuestionListFast(students, resolvedItems, onProgress = nu
       INSERT INTO student_question_status 
         (student_id, question_list_item_id, solved, solved_at, checked_at, verified_via)
       VALUES ${placeholders.join(', ')}
-      ON DUPLICATE KEY UPDATE
-        solved = VALUES(solved),
-        solved_at = VALUES(solved_at),
-        checked_at = NOW(),
-        verified_via = VALUES(verified_via)
+      ON CONFLICT (student_id, question_list_item_id) DO UPDATE SET
+        solved = EXCLUDED.solved,
+        solved_at = EXCLUDED.solved_at,
+        checked_at = CURRENT_TIMESTAMP,
+        verified_via = EXCLUDED.verified_via
     `;
 
     await pool.query(sql, values);

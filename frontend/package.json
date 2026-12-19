@@ -8,6 +8,7 @@
     "build": "vite build",
     "typecheck": "tsc --noEmit --skipLibCheck",
     "lint": "oxlint",
+    "test": "node src/__tests__/frontend_components.test.mjs",
     "preview": "vite preview"
   },
   "dependencies": {
