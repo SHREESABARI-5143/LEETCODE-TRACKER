@@ -112,6 +112,11 @@ export const authApi = {
 
 export const reportsApi = {
   dashboard: () => request('/api/reports/dashboard'),
+  exportDashboardExcel: (payload: any) =>
+    request('/api/reports/dashboard/export', {
+      method: 'POST',
+      body: JSON.stringify(payload),
+    }),
   getOverall: (params?: any) => {
     const query = params ? '?' + new URLSearchParams(params).toString() : '';
     return request(`/api/reports/overall${query}`);

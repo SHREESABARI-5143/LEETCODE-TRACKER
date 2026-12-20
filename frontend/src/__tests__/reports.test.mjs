@@ -64,3 +64,17 @@ test("inactivity requires complete coverage", () => {
     [1, 1, 1, "33.3%"],
   );
 });
+test("falls back to stored dailyActivity when consecutive snapshot is missing", () => {
+  const sparse = activity(
+    {
+      ...sample,
+      history: { "2026-01-01": 14 },
+      dailyActivity: { "2026-01-01": 5 },
+      daily: 2,
+    },
+    range,
+    today,
+  );
+  assert.deepEqual(sparse.values, [5, 2]);
+  assert.equal(sparse.gain, 7);
+});

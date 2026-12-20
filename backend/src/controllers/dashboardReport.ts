@@ -28,13 +28,16 @@ module.exports = async function dashboardReport(req, res, next) {
         CASE WHEN l.baseline_cycle = ? AND s.sync_status='Success' THEN l.daily_solved END AS daily,
         (SELECT json_object_agg(to_char(r.snapshot_date,'YYYY-MM-DD'),r.total_solved)
           FROM ranking_snapshots r WHERE r.student_id=s.id
-          AND r.snapshot_date BETWEEN ?::date - 90 AND ?::date) AS history
+          AND r.snapshot_date BETWEEN ?::date - 90 AND ?::date) AS history,
+        (SELECT json_object_agg(to_char(a.activity_date,'YYYY-MM-DD'),a.solved_count)
+          FROM daily_activity a WHERE a.student_id=s.id
+          AND a.activity_date BETWEEN ?::date - 90 AND ?::date) AS "dailyActivity"
       FROM students s LEFT JOIN departments d ON d.id=s.department_id
       LEFT JOIN proctors p ON p.id=s.proctor_id
       LEFT JOIN leetcode_stats l ON l.student_id=s.id
       ${conditions.length ? "WHERE " + conditions.join(" AND ") : ""}
       ORDER BY d.code,s.year_of_study,s.roll_number`,
-      [today, today, today, ...params],
+      [today, today, today, today, today, ...params],
     );
     const [departments] = isGlobal
       ? await reportDb.query(

@@ -13,6 +13,7 @@ export type Student = {
   total: number | null;
   daily: number | null;
   history: Record<string, number> | null;
+  dailyActivity?: Record<string, number> | null;
 };
 export type Report = {
   today: string;
@@ -31,9 +32,11 @@ export function activity(s: Student, days: string[], today: string) {
     if (day === today && s.daily != null) return Math.max(0, s.daily);
     const before = s.history?.[shift(day, -1)],
       after = s.history?.[day];
-    return before == null || after == null || after < before
-      ? null
-      : after - before;
+    if (before != null && after != null) {
+      return after < before ? null : after - before;
+    }
+    const stored = s.dailyActivity?.[day];
+    return stored != null ? Math.max(0, stored) : null;
   });
   // Compare only students observed on every day of both intervals.
   const priorEnd = shift(days[0], -1);

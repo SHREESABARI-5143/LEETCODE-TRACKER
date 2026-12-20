@@ -226,44 +226,35 @@ function Dashboard({ data, role }: { data: Report; role: string }) {
   async function excel(split = false, onlyMatches = false) {
     try {
       setMessage("");
-      const x = await import("xlsx"),
-        book = x.utils.book_new();
-      function add(name: string, records: object[]) {
-        if (!records.length) return;
-        const sheet = x.utils.json_to_sheet(records);
-        sheet["!cols"] = Object.keys(records[0]).map((k) => ({
-          wch: Math.max(k.length + 4, 22),
-        }));
-        sheet["!autofilter"] = { ref: sheet["!ref"]! };
-        x.utils.book_append_sheet(book, sheet, name);
-      }
-      if (onlyMatches) {
-        add(
-          "Students",
-          list.map((r) => ({ ...studentInfo(r), From: start, Through: end })),
-        );
-        x.writeFile(book, "Student-progress-" + end + ".xlsx");
-        return;
-      }
-      add("Overview", [{ Scope: scope, From: start, Through: end, ...totals }]);
-      add("Daily", trend);
-      for (const key of ["dept", "year", "pid"] as const)
-        add(
-          { dept: "Departments", year: "Years", pid: "Proctors" }[key],
-          groups(rows, key),
-        );
-      add("Students", rows.map(studentInfo));
-      if (list.length !== rows.length)
-        add("Selected students", list.map(studentInfo));
-      if (split)
-        for (const g of groups(rows, "pid"))
-          add(
-            "Proctor " + g.id,
-            rows
-              .filter((r) => String(r.pid ?? "none") === g.id)
-              .map(studentInfo),
-          );
-      x.writeFile(book, "CodeTrack-" + start + "-" + end + ".xlsx");
+      const filename = onlyMatches
+        ? "Student-progress-" + end + ".xlsx"
+        : "CodeTrack-" + start + "-" + end + ".xlsx";
+      const res = await reportsApi.exportDashboardExcel({
+        scope,
+        start,
+        end,
+        totals,
+        daily: trend,
+        departments: groups(rows, "dept"),
+        years: groups(rows, "year"),
+        proctors: groups(rows, "pid"),
+        students: rows.map(studentInfo),
+        selectedStudents: list.map(studentInfo),
+        splitByProctor: split,
+        onlyMatches,
+        filename,
+      });
+      const blob = new Blob([res.data], {
+        type: "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+      });
+      const url = URL.createObjectURL(blob);
+      const link = document.createElement("a");
+      link.href = url;
+      link.download = filename;
+      document.body.appendChild(link);
+      link.click();
+      document.body.removeChild(link);
+      URL.revokeObjectURL(url);
     } catch {
       setMessage("Excel export failed. Please retry.");
     }
@@ -670,11 +661,11 @@ function Dashboard({ data, role }: { data: Report; role: string }) {
           <p>
             Growth compares equal periods for students with full coverage in
             both. A dash indicates missing data or a zero baseline. Activity
-            uses changes between consecutive UTC snapshots and today’s synced
-            daily count. Missing days are excluded. Enrollment, assignments,
-            sync and lifetime statistics reflect current records. Excel includes
-            the scoped roster and a separate sheet for matching students when
-            narrowed.
+            uses changes between consecutive UTC snapshots, stored daily
+            activity records, and today’s synced daily count. Missing days are
+            excluded. Enrollment, assignments, sync and lifetime statistics
+            reflect current records. Excel includes the scoped roster and a
+            separate sheet for matching students when narrowed.
           </p>
         </>
       )}
