@@ -198,6 +198,7 @@ function Checkout({ order }: any) {
 function Activate() {
   const token = location.hash.slice(1);
   const [result, set] = useState<any>();
+  const minimum = token.startsWith('creator.') ? 6 : 14;
   const verify = token.startsWith('verify.');
   if (result?.url) return <Checkout order={result} />;
   if (result?.login)
@@ -221,10 +222,10 @@ function Activate() {
           <>
             <Field
               name="pass"
-              label="New password · 14+ characters"
+              label={`New password · ${minimum}+ characters`}
               type="password"
               autoComplete="new-password"
-              minLength={14}
+              minLength={minimum}
             />
             <Field name="confirm" label="Repeat password" type="password" autoComplete="new-password" />
           </>

@@ -53,10 +53,10 @@ function https(s) {
   check(u.protocol === 'https:', 'Use an HTTPS address');
   return u.href;
 }
-function password(s) {
+function password(s, minimum = 14) {
   check(
-    typeof s === 'string' && s.length >= 14 && Buffer.byteLength(s) <= 72,
-    'Use at least 14 characters and at most 72 bytes.',
+    typeof s === 'string' && Array.from(s).length >= minimum && Buffer.byteLength(s) <= 72,
+    `Use at least ${minimum} characters and at most 72 bytes.`,
   );
   return bcrypt.hash(s, 12);
 }
@@ -116,7 +116,7 @@ router.post(
       const hash = crypto.createHash('sha256').update(token).digest('hex');
       const [[u]] = await db.query(
         'UPDATE public.ct_creators SET password_hash=?,setup_hash=NULL,version=version+1 WHERE setup_hash=? AND until_at>NOW() RETURNING email',
-        [await password(pass), hash],
+        [await password(pass, 6), hash],
       );
       check(u, 'Invalid or expired creator link');
       await audit(db, null, u.email, 'Creator password set');
