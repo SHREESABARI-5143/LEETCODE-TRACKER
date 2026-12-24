@@ -537,6 +537,11 @@ async function getContestDetail(req, res, next) {
     });
 
     for (const [sid,row] of verified) if (row.contest_rank) rankMap.set(sid,row.contest_rank);
+    // Ranking history supplies totals only. Never infer which questions were solved.
+    const hasQuestionData = verified.size > 0 && Array.from(verified).every(([sid,row]) =>
+      items.every(item=>statusMap.has(`${sid}_${item.id}`)) &&
+      items.filter(item=>statusMap.get(`${sid}_${item.id}`)).length === row.solves
+    );
     // Build problem summaries with solve counts
     const problemSummaries = items.map((item, idx) => {
       let solvedCount = 0;
@@ -693,6 +698,7 @@ async function getContestDetail(req, res, next) {
           attendedCount,
           notAttendedCount,
           checkedCount: verified.size,
+          hasQuestionData,
           attendancePercentage,
           totalProblems: items.length,
           totalSolved: totalContestSolved,

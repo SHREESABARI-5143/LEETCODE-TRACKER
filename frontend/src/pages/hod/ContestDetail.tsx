@@ -90,6 +90,7 @@ interface ContestData {
   };
   summary: {
     checkedCount: number;
+    hasQuestionData: boolean;
     totalStudents: number;
     attendedCount: number;
     notAttendedCount: number;
@@ -439,11 +440,11 @@ export default function ContestDetail() {
               <span className="text-[#6B7280]">Total</span>
             </div>
             <div className="flex items-center gap-1.5 bg-emerald-50 border border-emerald-100 px-3 py-1.5 rounded-lg text-emerald-800">
-              <span className="font-bold">{summary.attendedCount}</span>
+              <span className="font-bold">{summary.checkedCount ? summary.attendedCount : '—'}</span>
               <span>Attended ({summary.checkedCount === summary.totalStudents ? summary.attendancePercentage + "%" : "partial"})</span>
             </div>
             <div className="flex items-center gap-1.5 bg-rose-50 border border-rose-100 px-3 py-1.5 rounded-lg text-rose-800">
-              <span className="font-bold">{summary.notAttendedCount}</span>
+              <span className="font-bold">{summary.checkedCount ? summary.notAttendedCount : '—'}</span>
               <span>Absent</span>
             </div>
             <div className="flex items-center gap-1.5 bg-amber-50 border border-amber-100 px-3 py-1.5 rounded-lg text-amber-800">
@@ -452,7 +453,7 @@ export default function ContestDetail() {
             </div>
             <div className="flex items-center gap-1.5 bg-[#FAFAF9] border border-[#E5E7EB] px-3 py-1.5 rounded-lg text-[#1F2933]">
               <span className="text-[#6B7280]">Avg Solved:</span>
-              <span className="font-bold">{summary.avgSolved}</span>
+              <span className="font-bold">{summary.checkedCount ? summary.avgSolved : '—'}</span>
             </div>
             {summary.bestContestRank && (
               <div className="flex items-center gap-1.5 bg-purple-50 border border-purple-100 px-3 py-1.5 rounded-lg text-purple-800">
@@ -608,10 +609,10 @@ export default function ContestDetail() {
                       </span>
                     </td>
                     <td className="px-3.5 py-2.5 text-center font-bold text-[#1F2933]">
-                      {p.solvedCount}
+                      {summary?.hasQuestionData ? p.solvedCount : '—'}
                     </td>
                     <td className="px-3.5 py-2.5 text-center font-semibold text-[#4F8A63]">
-                      {solveRate}%
+                      {summary?.hasQuestionData ? solveRate + '%' : '—'}
                     </td>
                   </tr>
                 );

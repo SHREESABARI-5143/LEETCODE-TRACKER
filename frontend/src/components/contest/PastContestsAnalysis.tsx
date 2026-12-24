@@ -224,7 +224,7 @@ export default function PastContestsAnalysis({
                   <div className="p-2 rounded-xl bg-[#FAFAFA]">
                     <div className="text-[10px] uppercase font-bold text-[#9CA3AF]">Attendance</div>
                     <div className="text-sm font-bold text-[#4F8A63] mt-0.5">
-                      {c.checkedCount < c.totalStudents ? Math.round(100*c.attended/c.checkedCount) + '% of known' : c.attendancePercentage + '%'}
+                      {c.checkedCount < c.totalStudents ? '≥' + Math.floor(100*c.attended/c.totalStudents) + '%' : c.attendancePercentage + '%'}
                     </div>
                   </div>
 
