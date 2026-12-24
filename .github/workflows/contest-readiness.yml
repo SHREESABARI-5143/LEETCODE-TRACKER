@@ -1,0 +1,24 @@
+name: Check CodeTrack around LeetCode contests
+on:
+  schedule:
+    # UTC. Saturday biweekly 14:30 and Sunday weekly 02:30.
+    # Check before the ten-hour window, at publication, during play and after scoring.
+    - cron: '26,32 4,16 * * 6'
+    - cron: '27,33,48 14 * * 6'
+    - cron: '3,18,33,48 15 * * 6'
+    - cron: '2,37 16 * * 6'
+    - cron: '27,33,48 2 * * 0'
+    - cron: '3,18,33,48 3 * * 0'
+    - cron: '2,37 4 * * 0'
+    - cron: '17 11,23 * * 0,6'
+  workflow_dispatch:
+permissions: {}
+jobs:
+  check:
+    runs-on: ubuntu-latest
+    timeout-minutes: 4
+    steps:
+      - name: Verify database readiness for contest processing
+        run: |
+          set -eo pipefail
+          curl -fsS --max-time 100 --retry 1 https://codetrackapp.onrender.com/healthz | jq -e '.ok == true'

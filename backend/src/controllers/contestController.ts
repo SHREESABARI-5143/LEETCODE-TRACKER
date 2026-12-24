@@ -250,7 +250,7 @@ async function createContest(req, res, next) {
     if (existing.length > 0) {
       contestId = existing[0].id;
       await pool.query(
-        'UPDATE question_lists SET name = ?, contest_number = ?, contest_type = ?, department_id = ?, created_at = ? WHERE id = ?',
+        'UPDATE question_lists SET name = ?, contest_number = ?, contest_type = ?, department_id = ?, created_at = ?, manual_questions=TRUE WHERE id = ?',
         [trimmedName, num, contestType, targetDeptId, contestDate, contestId]
       );
       // Clean up previous child relations safely
@@ -264,7 +264,7 @@ async function createContest(req, res, next) {
       await pool.query('DELETE FROM question_list_items WHERE question_list_id = ?', [contestId]);
     } else {
       const [inserted] = await pool.query(
-        'INSERT INTO question_lists (name, contest_number, contest_type, department_id, created_at) VALUES (?, ?, ?, ?, ?)',
+        'INSERT INTO question_lists (name, contest_number, contest_type, department_id, created_at, manual_questions) VALUES (?, ?, ?, ?, ?,TRUE) RETURNING id',
         [trimmedName, num, contestType, targetDeptId, contestDate]
       );
       contestId = inserted.insertId;
@@ -354,6 +354,7 @@ async function getContests(req, res, next) {
               COUNT(DISTINCT qi.id) AS questions_count
        FROM question_lists ql
        LEFT JOIN question_list_items qi ON ql.id = qi.question_list_id
+       WHERE coalesce(ql.scheduled_end,ql.created_at + interval '90 minutes') <= NOW()
        GROUP BY ql.id
        ORDER BY ql.created_at DESC`
     );
@@ -404,53 +405,24 @@ async function getContests(req, res, next) {
 
 /**
  * 6. GET /api/v1/analytics/contests/current
- * Returns the latest contest that has questions added. If no contest has questions,
- * falls back to the highest-numbered contest.
+ * Prefer live, then the next contest within ten hours, then the last completed one.
  */
 async function getCurrentContest(req, res, next) {
   try {
-    // Prefer the latest contest that actually has questions (a real managed contest)
-    const [withQuestions] = await pool.query(
-      `SELECT ql.id, ql.name, ql.contest_number, ql.contest_type, ql.created_at
-       FROM question_lists ql
-       INNER JOIN question_list_items qi ON ql.id = qi.question_list_id
-       GROUP BY ql.id
-       ORDER BY 
-         CASE WHEN ql.created_at <= CURRENT_TIMESTAMP THEN 1 ELSE 2 END,
-         CASE WHEN ql.created_at <= CURRENT_TIMESTAMP THEN ql.created_at END DESC,
-         CASE WHEN ql.created_at > CURRENT_TIMESTAMP THEN ql.created_at END ASC,
-         ql.id DESC
-       LIMIT 1`
-    );
-
-    let contest;
-    if (withQuestions.length > 0) {
-      contest = withQuestions[0];
-    } else {
-      // Fallback: pick the latest active or most recent contest chronologically (e.g. today's Biweekly contest)
-      const [all] = await pool.query(
-        `SELECT ql.id, ql.name, ql.contest_number, ql.contest_type, ql.created_at
-         FROM question_lists ql
-         ORDER BY 
-           CASE WHEN ql.created_at <= CURRENT_TIMESTAMP THEN 1 ELSE 2 END,
-           CASE WHEN ql.created_at <= CURRENT_TIMESTAMP THEN ql.created_at END DESC,
-           CASE WHEN ql.created_at > CURRENT_TIMESTAMP THEN ql.created_at END ASC,
-           ql.id DESC
-         LIMIT 1`
-      );
-      if (all.length > 0) {
-        contest = all[0];
-      }
-    }
+    const [[contest]] = await pool.query(`
+      SELECT id,name FROM question_lists
+      WHERE created_at <= NOW()+interval '10 hours'
+      ORDER BY CASE
+        WHEN created_at<=NOW() AND coalesce(scheduled_end,created_at+interval '90 minutes')>NOW() THEN 0
+        WHEN created_at>NOW() THEN 1 ELSE 2 END,
+        CASE WHEN created_at>NOW() THEN created_at END ASC, created_at DESC,id DESC LIMIT 1`);
 
     if (!contest) {
       return res.json({ success: true, data: null });
     }
 
-    const contestSlug = slugify(contest.name);
-
     // Fetch details for this contest
-    req.params.contestSlug = contestSlug;
+    req.params.contestSlug = String(contest.id);
     return getContestDetail(req, res, next);
   } catch (err) {
     next(err);
@@ -671,6 +643,7 @@ async function getContestDetail(req, res, next) {
     const mediumProblemsCount = items.filter(i => i.difficulty === 'Medium').length;
     const hardProblemsCount = items.filter(i => i.difficulty === 'Hard').length;
 
+    const endTime = contest.scheduled_end || new Date(+new Date(contest.created_at)+90*60000);
     const contestObj = {
       id: String(contest.id),
       contestName: contest.name,
@@ -678,8 +651,8 @@ async function getContestDetail(req, res, next) {
       contestSlug: slugify(contest.name),
       contestType: contest.contest_type || 'weekly',
       startTime: contest.created_at,
-      endTime: null,
-      status: 'completed',
+      endTime,
+      status: Date.now()<+new Date(contest.created_at) ? 'upcoming' : Date.now()<+new Date(endTime) ? 'active' : 'completed',
       isManaged: true
     };
 

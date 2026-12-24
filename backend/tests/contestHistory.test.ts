@@ -8,7 +8,7 @@ async function test() {
   assert.equal(history.identity('weekly Contest 197').type,'weekly');
   assert.equal(history.identity('Biweekly Contest 197').type,'biweekly');
   const [[student]] = await pool.query('SELECT id,leetcode_username FROM students LIMIT 1');
-  const [[q]] = await pool.query("INSERT INTO question_lists(name,contest_type) VALUES ('Weekly Contest 987654','weekly') RETURNING id");
+  const [[q]] = await pool.query("INSERT INTO question_lists(name,contest_type,created_at) VALUES ('Weekly Contest 987654','weekly',NOW()-interval '1 day') RETURNING id");
   try {
     const slug = 'weekly-contest-987654';
     const req = {query:{year:'all',contestSlug:slug},params:{contestSlug:slug,studentId:student.id},

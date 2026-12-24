@@ -1,23 +1,7 @@
-/**
- * contestCron.ts — Automated Contest Discovery & Post-Contest Sync
- * 
- * This cron job:
- * 1. Polls LeetCode's `topTwoContests` API every 30 minutes to discover new contests
- * 2. Auto-creates contest entries in the DB when a new weekly/biweekly contest is detected
- * 3. After a contest ends (~2 hours post-start), auto-syncs student participation via
- *    the userContestRankingHistory API to populate attended/ranking/problemsSolved data
- * 4. If questions have already been added by the HOD, re-evaluates all student submissions
- * 
- * NOTE: Contest *questions* must still be manually entered by the HOD because LeetCode's
- *       contest question API is blocked by Cloudflare. However, the contest shell (name,
- *       number, date, type) is created automatically, so the HOD only needs to open the
- *       contest and type in 4 question titles once the contest starts.
- */
 
 const cron = require('node-cron');
 const axios = require('axios');
 const pool = require('../config/db');
-const leetcodeContestService = require('../services/leetcodeContestService');
 const leetcodeService = require('../services/leetcodeService');
 
 const LEETCODE_GQL_URL = 'https://leetcode.com/graphql';
@@ -27,7 +11,6 @@ const HEADERS = {
   'Referer': 'https://leetcode.com/'
 };
 
-let isContestSyncRunning = false;
 
 /**
  * Fetch the next two upcoming/active LeetCode contests via GraphQL.
@@ -55,245 +38,145 @@ async function fetchTopTwoContests() {
   }
 }
 
-/**
- * Ensure a contest entry exists in the database.
- * Uses the actual LeetCode contest start time as the date (not NOW()).
- * Returns { id, isNew } — isNew is true if it was just created.
- */
-async function ensureContestExists(contestName: string, contestNumber: number, contestType: string, startTimeUnix?: number) {
-  // Check if already exists by contest_number + contest_type
-  const [existing] = await pool.query(
-    `SELECT id, name FROM question_lists 
-     WHERE (contest_number = ? AND contest_type = ?) OR name = ?`,
-    [contestNumber, contestType, contestName]
-  );
+const history = require('../services/contestHistory');
+const hour = 3600000;
 
-  if (existing.length > 0) {
-    // Fix up any entries with null contest_number
-    const row = existing[0];
-    if (!row.contest_number || row.name !== contestName) {
-      await pool.query(
-        'UPDATE question_lists SET name = ?, contest_number = ?, contest_type = ? WHERE id = ?',
-        [contestName, contestNumber, contestType, row.id]
-      );
-    }
-    return { id: row.id, isNew: false };
-  }
-
-  // Use the actual contest start time as created_at, not NOW()
-  const contestDate = startTimeUnix ? new Date(startTimeUnix * 1000) : new Date();
-  const [inserted] = await pool.query(
-    'INSERT INTO question_lists (name, contest_number, contest_type, created_at) VALUES (?, ?, ?, ?)',
-    [contestName, contestNumber, contestType, contestDate]
-  );
-
-  console.log(`[ContestCron] ✅ Auto-created contest: "${contestName}" (ID: ${inserted.insertId}, date: ${contestDate.toISOString()})`);
-  return { id: inserted.insertId, isNew: true };
-}
-
-/**
- * After a contest has ended, sync student participation data.
- * Uses userContestRankingHistory to update contest_global_rank and contest_rating.
- */
-async function syncPostContestData(contestId: number, contestNumber: number, contestType: string) {
-  console.log(`[ContestCron] 🔄 Starting post-contest sync for ${contestType} ${contestNumber}...`);
-
+async function transaction(fn) {
+  const conn = await pool.getConnection();
   try {
-    // Get all valid students
-    const [students] = await pool.query(
-      `SELECT s.id, s.leetcode_username 
-       FROM students s 
-       WHERE s.leetcode_username IS NOT NULL 
-         AND TRIM(s.leetcode_username) != '' 
-         AND s.leetcode_username NOT LIKE 'NIL%' 
-         AND UPPER(TRIM(s.leetcode_username)) != 'NIL'`
-    );
+    await conn.beginTransaction();
+    const result = await fn(conn);
+    await conn.commit();
+    return result;
+  } catch (e) {
+    await conn.rollback();
+    throw e;
+  } finally { conn.release(); }
+}
 
-    if (students.length === 0) {
-      console.log('[ContestCron] No students to sync.');
-      return;
+async function schedule(event, now) {
+  const key = history.identity(event.title);
+  const start = Number(event.startTime)*1000;
+  const duration = Number(event.duration)*1000;
+  if (!key || !Number.isFinite(start) || !(duration>0 && duration<=6*hour) ||
+      start-now>10*hour || now>=start+duration+48*hour) return;
+  return transaction(async conn=>{
+    await conn.query('SELECT pg_advisory_xact_lock(hashtext(?))',[key.name]);
+    const [[existing]] = await conn.query(
+      'SELECT id FROM question_lists WHERE lower(name)=lower(?) OR (contest_number=? AND contest_type=?) LIMIT 1 FOR UPDATE',
+      [key.name,key.number,key.type]);
+    const times = [new Date(start),new Date(start+duration)];
+    if (existing) {
+      await conn.query('UPDATE question_lists SET created_at=?,scheduled_end=? WHERE id=? AND (created_at IS DISTINCT FROM ? OR scheduled_end IS DISTINCT FROM ?)',
+        [...times,existing.id,...times]);
+      return existing.id;
     }
+    const [[row]] = await conn.query(
+      'INSERT INTO question_lists (name,contest_number,contest_type,created_at,scheduled_end) VALUES (?,?,?,?,?) RETURNING id',
+      [key.name,key.number,key.type,...times]);
+    return row.id;
+  });
+}
 
-    // Fetch contest participation for all students in parallel worker pool
-    const CONCURRENCY = Math.min(30, students.length);
-    let updatedCount = 0;
-    let attendedCount = 0;
+function questions(payload,slug) {
+  const list = payload?.questions;
+  if (payload?.contest?.title_slug!==slug || !Array.isArray(list) || list.length!==4) return [];
+  const rows = list.map(q=>({
+    slug:q.title_slug,title:q.title,difficulty:['','Easy','Medium','Hard'][Number(q.difficulty)]
+  }));
+  if (new Set(rows.map(q=>q.slug)).size!==4 ||
+      rows.some(q=>!q.title || !q.difficulty || !q.slug || !/^[a-z0-9-]+$/.test(q.slug))) return [];
+  return rows;
+}
 
-    let nextIdx = 0;
-    async function worker() {
-      while (nextIdx < students.length) {
-        const st = students[nextIdx++];
-        try {
-          const contestStatus = await leetcodeContestService.fetchUserContestStatus(
-            st.leetcode_username,
-            contestNumber,
-            contestType
-          );
+async function importQuestions(c,now,request=axios.get) {
+  if (now<+new Date(c.created_at) || c.manual_questions) return;
+  const slug = c.contest_type+'-contest-'+c.contest_number;
+  const response = await request('https://leetcode.com/contest/api/info/'+slug+'/',{headers:HEADERS,timeout:10000});
+  const items = questions(response.data,slug);
+  if (!items.length) return;
+  await transaction(async conn=>{
+    const [[row]] = await conn.query('SELECT manual_questions FROM question_lists WHERE id=? FOR UPDATE',[c.id]);
+    if (!row || row.manual_questions) return;
+    const [saved] = await conn.query('SELECT id FROM question_list_items WHERE question_list_id=?',[c.id]);
+    if (saved.length) return;
+    for (const q of items) await conn.query(
+      `INSERT INTO question_list_items(question_list_id,input_title,resolved_slug,resolved_title,difficulty,resolution_status)
+       VALUES (?,?,?,?,?,'Resolved')`,[c.id,q.title,q.slug,q.title,q.difficulty]);
+  });
+}
 
-          if (contestStatus.status === 'OK') {
-            if (contestStatus.ranking) {
-              await pool.query(
-                `UPDATE leetcode_stats 
-                 SET contest_global_rank = ?, updated_at = NOW()
-                 WHERE student_id = ?`,
-                [contestStatus.ranking, st.id]
-              );
-            }
-
-            if (contestStatus.attended) {
-              attendedCount++;
-            }
-            updatedCount++;
-          }
-        } catch (err) {}
+// Store only positive, time-bounded accepted submissions. Official history supplies final ranks.
+async function sync(c,now) {
+  const end = +new Date(c.scheduled_end);
+  const final = now>=end+30*60000;
+  const [items] = await pool.query('SELECT id,resolved_slug FROM question_list_items WHERE question_list_id=?',[c.id]);
+  if (!items.length && !final) return;
+  const next = final ? (now>=end+24*hour ? end+49*hour : now+6*hour) : Math.min(now+15*60000,end+30*60000);
+  const [claim] = await pool.query('UPDATE question_lists SET sync_after=? WHERE id=? AND (sync_after IS NULL OR sync_after<=?) RETURNING id',
+    [new Date(next),c.id,new Date(now)]);
+  if (!claim.length) return;
+  const [students] = await pool.query("SELECT id,leetcode_username FROM students WHERE trim(leetcode_username)<>'' AND leetcode_username NOT ILIKE 'NIL%'");
+  const contests = new Map([[c.name,c.id]]);
+  for (let i=0;i<students.length;i+=4) {
+    const records = await Promise.all(students.slice(i,i+4).map(async s=>{
+      if (final) {
+        try { return {...s,history:await leetcodeService.fetchRankingHistory(s.leetcode_username)}; }
+        catch(e) { if (e.response?.status===429) throw e; return null; }
       }
-    }
-
-    const workers = Array.from({ length: CONCURRENCY }, () => worker());
-    await Promise.allSettled(workers);
-
-    console.log(`[ContestCron] ✅ Post-contest sync complete: ${updatedCount} students checked, ${attendedCount} attended.`);
-
-    // If questions exist for this contest, re-evaluate submissions
-    const [items] = await pool.query(
-      `SELECT id, resolved_slug, resolved_title 
-       FROM question_list_items 
-       WHERE question_list_id = ? AND resolved_slug IS NOT NULL`,
-      [contestId]
-    );
-
-    if (items.length > 0) {
-      console.log(`[ContestCron] 📝 Re-evaluating ${items.length} contest questions for ${students.length} students...`);
-      const syncEngine = require('../services/syncEngine');
-      await syncEngine.evaluateQuestionListFast(students, items);
-      console.log(`[ContestCron] ✅ Question evaluation complete.`);
-    } else {
-      console.log(`[ContestCron] ⚠️ No questions found for this contest yet. HOD needs to add question titles.`);
-    }
-  } catch (err) {
-    console.error(`[ContestCron] ❌ Post-contest sync error:`, err.message);
+      const answers = await leetcodeService.checkStudentSolvedProblems(s.leetcode_username,items,null,true);
+      for (const a of answers) {
+        if (!a.solved || !(+a.solved_at>=+new Date(c.created_at) && +a.solved_at<end)) continue;
+        await pool.query(`INSERT INTO student_question_status(student_id,question_list_item_id,solved,solved_at,verified_via)
+          VALUES (?,?,TRUE,?,'recent_ac_submissions') ON CONFLICT(student_id,question_list_item_id)
+          DO UPDATE SET solved=TRUE,solved_at=excluded.solved_at,checked_at=NOW()`,[s.id,a.question_list_item_id,a.solved_at]);
+      }
+      return null;
+    }));
+    if (final) await history.save(records.filter(Boolean),contests);
+    await new Promise(resolve=>setTimeout(resolve,400));
   }
 }
 
-/**
- * Main contest discovery and sync cycle.
- * Runs every 30 minutes to:
- * 1. Discover new contests and auto-create entries
- * 2. Trigger post-contest sync if a contest just ended
- */
+let running=false, refreshAt=0, events=[];
+const retryAt=new Map();
+const syncing=new Set();
 async function runContestDiscoveryCycle() {
-  if (isContestSyncRunning) {
-    console.log('[ContestCron] Previous contest sync cycle still in progress, skipping.');
-    return;
-  }
-
-  isContestSyncRunning = true;
-  console.log(`[ContestCron] 🕐 Running contest discovery cycle at ${new Date().toISOString()}...`);
-
+  if (running) return;
+  running=true;
   try {
-    const contests = await fetchTopTwoContests();
-
-    if (contests.length === 0) {
-      console.log('[ContestCron] No contests returned from LeetCode API.');
-      return;
+    const now=Date.now();
+    if (now>=refreshAt) {
+      const fresh=await fetchTopTwoContests();
+      if (fresh.length) events=fresh;
+      refreshAt=now+(fresh.length ? 15 : 2)*60000;
     }
-
-    const now = Math.floor(Date.now() / 1000);
-
-    for (const contest of contests) {
-      const { title, titleSlug, startTime, duration } = contest;
-      const endTime = startTime + duration;
-
-      // Extract contest number and type
-      const numberMatch = title.match(/\d+/);
-      const contestNumber = numberMatch ? parseInt(numberMatch[0], 10) : null;
-      const contestType = titleSlug.includes('biweekly') ? 'biweekly' : 'weekly';
-
-      if (!contestNumber) {
-        console.log(`[ContestCron] Skipping contest with no number: "${title}"`);
-        continue;
-      }
-
-      // Only auto-create contests starting within 48 hours (avoid creating far-future ones)
-      const HOURS_48 = 48 * 60 * 60;
-      if (startTime - now > HOURS_48) {
-        const daysUntil = ((startTime - now) / 86400).toFixed(1);
-        console.log(`[ContestCron] ⏭️ Skipping "${title}" — starts in ${daysUntil} days (> 48h away).`);
-        continue;
-      }
-
-      // 1. Auto-create contest entry if it doesn't exist
-      const { id: contestId, isNew } = await ensureContestExists(title, contestNumber, contestType, startTime);
-
-      if (isNew) {
-        console.log(`[ContestCron] 🆕 New contest discovered: "${title}" (starts at ${new Date(startTime * 1000).toLocaleString('en-IN', { timeZone: 'Asia/Kolkata' })} IST)`);
-      }
-
-      // 2. If contest has ended (endTime + 30 min buffer for data to propagate), run post-contest sync
-      const POST_CONTEST_BUFFER = 30 * 60; // 30 minutes after contest ends
-      const contestEndedRecently = now > endTime + POST_CONTEST_BUFFER && now < endTime + (6 * 60 * 60); // within 6 hours of ending
-
-      if (contestEndedRecently) {
-        // Check if we've already synced this contest recently (avoid repeated syncs)
-        const [syncCheck] = await pool.query(
-          `SELECT COUNT(*) AS cnt FROM student_question_status sqs
-           JOIN question_list_items qi ON sqs.question_list_item_id = qi.id
-           WHERE qi.question_list_id = ? AND sqs.checked_at > CURRENT_TIMESTAMP - INTERVAL '2 hours'`,
-          [contestId]
-        );
-
-        const recentlySynced = syncCheck[0]?.cnt > 0;
-
-        if (!recentlySynced) {
-          console.log(`[ContestCron] 🏁 Contest "${title}" ended recently. Starting post-contest sync...`);
-          await syncPostContestData(contestId, contestNumber, contestType);
-        } else {
-          console.log(`[ContestCron] ✓ Contest "${title}" already synced recently, skipping.`);
+    for (const event of events) await schedule(event,now);
+    const [due]=await pool.query(`SELECT q.*, EXISTS(SELECT 1 FROM question_list_items WHERE question_list_id=q.id) AS populated
+      FROM question_lists q WHERE created_at<=NOW() AND scheduled_end>NOW()-interval '48 hours'`);
+    for (const c of due) {
+      try {
+        if (!c.populated && now>=(retryAt.get(c.id)||0)) {
+          retryAt.set(c.id,now+(now-Number(new Date(c.created_at))<2*hour ? 55000 : 15*60000));
+          try { await importQuestions(c,now); }
+          catch(e) {
+            if (e.response?.status===429) retryAt.set(c.id,now+15*60000);
+            console.warn('[Contest questions]',c.id,e.message);
+          }
         }
-      } else if (now < startTime) {
-        const hoursUntil = ((startTime - now) / 3600).toFixed(1);
-        console.log(`[ContestCron] ⏳ Contest "${title}" starts in ${hoursUntil} hours.`);
-      } else if (now >= startTime && now <= endTime) {
-        console.log(`[ContestCron] 🔴 Contest "${title}" is currently LIVE!`);
-      }
+        if (!syncing.has(c.id) && (!c.sync_after || +new Date(c.sync_after)<=now)) {
+          syncing.add(c.id);
+          sync(c,now).catch(e=>console.warn('[Contest results]',c.id,e.message))
+            .finally(()=>syncing.delete(c.id));
+        }
+      } catch(e) { console.warn('[ContestCron]',c.id,e.message); }
     }
-  } catch (err) {
-    console.error('[ContestCron] ❌ Contest discovery cycle error:', err.message);
-  } finally {
-    isContestSyncRunning = false;
-  }
+  } catch(e) { console.warn('[ContestCron]',e.message); }
+  finally { running=false; }
 }
 
-/**
- * Initialize the contest discovery cron scheduler.
- * - Discovery runs every 6 hours to detect new upcoming contests
- * - Post-contest sync runs at 9:30 AM IST (04:00 UTC) — right after contests end
- */
 function initContestCron() {
-  console.log('[ContestCron] 🚀 Initializing automated contest cron.');
-
-  // Discovery: check for new contests every 6 hours
-  cron.schedule('0 */6 * * *', () => {
-    runContestDiscoveryCycle();
-  });
-
-  // Post-contest sync: 9:30 AM IST (04:00 UTC) every Sunday (weekly) and alternate Saturdays (biweekly)
-  // Runs daily at 9:30 AM IST — the cycle itself checks if a contest actually ended
-  console.log('[ContestCron] 📅 Post-contest sync scheduled at 9:30 AM IST daily ("0 4 * * *")');
-  cron.schedule('0 4 * * *', () => {
-    console.log('[ContestCron] ⏰ 9:30 AM IST — checking for recently ended contests...');
-    runContestDiscoveryCycle();
-  });
-
-  // Also run discovery once on startup (5s delay for DB)
-  setTimeout(() => {
-    runContestDiscoveryCycle();
-  }, 5000);
+  cron.schedule('* * * * *',runContestDiscoveryCycle);
+  setTimeout(runContestDiscoveryCycle,1000);
 }
-
-module.exports = {
-  initContestCron,
-  runContestDiscoveryCycle,
-  ensureContestExists,
-  syncPostContestData
-};
+module.exports={initContestCron,runContestDiscoveryCycle,schedule,questions,importQuestions,sync};

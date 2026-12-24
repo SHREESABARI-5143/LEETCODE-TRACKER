@@ -383,7 +383,7 @@ async function fetchUserLeetcodeStats(username, fresh = false) {
  * Fast verification for checking if a student has solved specific problem slugs.
  * Accepts optional existingAcList to prevent duplicate GraphQL calls.
  */
-async function checkStudentSolvedProblems(username: any, resolvedItems: any, existingAcList: any = null) {
+async function checkStudentSolvedProblems(username: any, resolvedItems: any, existingAcList: any = null, automated = false) {
   if (!resolvedItems || resolvedItems.length === 0) return [];
 
   const cleanUsername = extractLeetcodeUsername(username);
@@ -418,6 +418,7 @@ async function checkStudentSolvedProblems(username: any, resolvedItems: any, exi
       );
       recentSubmissions = resp.data?.data?.recentAcSubmissionList || [];
     } catch (err) {
+      if (automated && err.response?.status===429) throw err;
       recentSubmissions = [];
     }
   }

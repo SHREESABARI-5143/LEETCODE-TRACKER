@@ -377,6 +377,22 @@ export default function ContestAnalytics() {
 
 
   const contest = data?.currentContest;
+  const upcoming = contest?.status === 'upcoming';
+  const [now,setNow] = useState(Date.now);
+  useEffect(() => {
+    if (activeTab !== 'current') return;
+    const poll = window.setInterval(() => {
+      if (!document.hidden) fetchCurrentContestAnalytics(true);
+    }, 60000);
+    return () => window.clearInterval(poll);
+  },[activeTab,fetchCurrentContestAnalytics]);
+  useEffect(() => {
+    if (!upcoming) return;
+    setNow(Date.now());
+    const timer = window.setInterval(()=>setNow(Date.now()),1000);
+    return () => window.clearInterval(timer);
+  },[upcoming]);
+  const remaining = Math.max(0, Date.parse(contest?.startTime || '') - now);
   const summary = data?.summary;
   const problems = data?.problems || [];
 
@@ -512,13 +528,13 @@ export default function ContestAnalytics() {
             <div className="flex flex-col items-center text-center gap-4 bg-white p-6 rounded-2xl border border-[#E5E7EB] shadow-sm relative">
               <div className="flex items-center justify-center gap-2.5">
                 <span className="text-xs font-extrabold uppercase tracking-widest text-[#C58A22]">
-                  LATEST COMPLETED CONTEST
+                  {upcoming ? 'UPCOMING CONTEST' : contest.status === 'active' ? 'CURRENT CONTEST' : 'LATEST COMPLETED CONTEST'}
                 </span>
                 <span className="text-[10px] uppercase font-bold px-2.5 py-1 rounded-full bg-amber-50 text-amber-800 border border-amber-200 leading-none">
                   {contest?.contestType}
                 </span>
                 <span className="text-[10px] font-bold px-2.5 py-1 rounded-md bg-emerald-50 text-emerald-700 border border-emerald-200 leading-none">
-                  ✓ Completed
+                  {upcoming ? 'Scheduled' : contest.status === 'active' ? 'Live' : '✓ Completed'}
                 </span>
               </div>
               
@@ -529,7 +545,7 @@ export default function ContestAnalytics() {
                 <div className="flex justify-center items-center gap-3 text-xs text-[#6B7280] font-medium">
                   <span className="flex items-center gap-1.5">
                     <Calendar size={14} className="text-[#9CA3AF]" />
-                    {contest?.startTime ? new Date(contest.startTime).toLocaleDateString('en-IN', {
+                    {contest?.startTime ? new Date(contest.startTime).toLocaleDateString('en-IN', { timeZone:'Asia/Kolkata',
                       day: 'numeric',
                       month: 'short',
                       year: 'numeric',
@@ -538,7 +554,7 @@ export default function ContestAnalytics() {
                   <span className="text-gray-300">•</span>
                   <span className="flex items-center gap-1.5">
                     <Clock size={14} className="text-[#9CA3AF]" />
-                    {contest?.startTime ? new Date(contest.startTime).toLocaleTimeString('en-IN', {
+                    {contest?.startTime ? new Date(contest.startTime).toLocaleTimeString('en-IN', { timeZone:'Asia/Kolkata',timeZoneName:'short',
                       hour: '2-digit',
                       minute: '2-digit',
                     }) : ''}
@@ -546,7 +562,12 @@ export default function ContestAnalytics() {
                 </div>
               </div>
 
-              {summary && (
+              {upcoming && <p className="text-lg font-bold tabular-nums text-amber-700">
+                {remaining ? 'Starts in ' + new Date(remaining).toISOString().slice(11,19) : 'Waiting for LeetCode to publish questions…'}
+              </p>}
+              {!upcoming && !problems.length && <p>Questions pending publication. CodeTrack will retry automatically.</p>}
+              {contest.status === 'active' && <p>Live results are provisional. Official ranks appear after LeetCode publishes them.</p>}
+              {!upcoming && problems.length > 0 && summary && (
                 <div className="flex justify-center flex-wrap items-center gap-3 text-xs mt-1">
                   <div className="flex items-center gap-1.5 bg-[#FAFAF9] border border-[#E5E7EB] px-3 py-1.5 rounded-lg text-[#1F2933]">
                     <span className="font-bold">{summary.totalStudents}</span>
@@ -589,7 +610,7 @@ export default function ContestAnalytics() {
                 </button>
                 <button
                   onClick={handleDownloadReport}
-                  disabled={downloadingContest}
+                  disabled={upcoming || !problems.length || downloadingContest}
                   className="w-full sm:w-auto px-5 py-2.5 rounded-xl bg-amber-500 hover:bg-amber-400 text-black text-sm font-bold flex items-center justify-center gap-2 shadow-sm shadow-amber-500/20 transition-all whitespace-nowrap cursor-pointer"
                 >
                   {downloadingContest ? (
@@ -602,6 +623,7 @@ export default function ContestAnalytics() {
               </div>
             </div>
 
+            {!upcoming && problems.length > 0 && <>
             {/* YEAR-WISE SELECTION MOVED HERE (Above Contest Problems) */}
             <div className="rounded-xl p-4 bg-[#FAFAF9] border border-[#E5E7EB] flex flex-col md:flex-row md:items-center justify-between gap-4 shadow-sm">
               <div className="flex items-center gap-3 flex-wrap">
@@ -691,7 +713,7 @@ export default function ContestAnalytics() {
                           {p.difficulty}
                         </span>
                       </div>
-                      <div className="text-xs font-bold text-[#1F2933] line-clamp-2">{p.title}</div>
+                      <a className="text-xs font-bold text-[#1F2933] hover:underline" href={`https://leetcode.com/problems/${encodeURIComponent(p.slug)}/`} target="_blank" rel="noopener noreferrer">{p.title}</a>
                       <div className="text-[11px] text-[#6B7280] flex justify-between border-t border-[#F3F4F6] pt-1.5">
                         <span>Solved: {p.solvedCount}</span>
                         <span className="font-semibold text-[#4F8A63]">{solveRate}%</span>
@@ -701,8 +723,10 @@ export default function ContestAnalytics() {
                 })}
               </div>
             </div>
+            </>}
           </div>
 
+          {!upcoming && problems.length > 0 && <>
           {/* SECTION 2: Student Performance Breakdown & Roster */}
           <div className="rounded-2xl bg-white border border-[#E5E7EB] p-6 shadow-sm space-y-4">
             <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3 bg-[#FAFAFA] p-3 rounded-xl border border-[#E5E7EB]">
@@ -941,6 +965,7 @@ export default function ContestAnalytics() {
               </table>
             </div>
           </div>
+          </>}
         </div>
       )}
 

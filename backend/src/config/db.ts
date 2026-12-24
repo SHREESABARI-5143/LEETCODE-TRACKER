@@ -495,6 +495,7 @@ async function runMigrations() {
         EXECUTE FUNCTION codetrack_changed_handle();
     `);
 
+    await conn.query(`ALTER TABLE question_lists ADD COLUMN IF NOT EXISTS scheduled_end TIMESTAMPTZ, ADD COLUMN IF NOT EXISTS sync_after TIMESTAMPTZ, ADD COLUMN IF NOT EXISTS manual_questions BOOLEAN DEFAULT FALSE`);
     await require('../services/contestHistory').migrate(conn);
     await conn.query('COMMIT');
     console.log('[PostgreSQL] Schema verified & migrations completed successfully.');
