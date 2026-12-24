@@ -16,11 +16,18 @@ dist-types/
 
 # Uploads / Data
 backend/uploads/
+backend/data/
 *.xlsx
 *.csv
+*.sql
 students_4th_year.json
+students_3rd_year.json
 frontend/students_4th_year.json
 backend/students_4th_year.json
+
+# Local scratch / session / cache files
+cookie.txt
+__pycache__/
 
 # Logs
 logs
