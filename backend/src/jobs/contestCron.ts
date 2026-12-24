@@ -141,7 +141,7 @@ async function sync(c,now) {
 let running=false, refreshAt=0, events=[];
 const retryAt=new Map();
 const syncing=new Set();
-async function runContestDiscoveryCycle() {
+async function discoverCollege() {
   if (running) return;
   running=true;
   try {
@@ -155,19 +155,20 @@ async function runContestDiscoveryCycle() {
     const [due]=await pool.query(`SELECT q.*, EXISTS(SELECT 1 FROM question_list_items WHERE question_list_id=q.id) AS populated
       FROM question_lists q WHERE created_at<=NOW() AND scheduled_end>NOW()-interval '48 hours'`);
     for (const c of due) {
+      const taskKey=require("../platform/context").current()+":"+c.id;
       try {
-        if (!c.populated && now>=(retryAt.get(c.id)||0)) {
-          retryAt.set(c.id,now+(now-Number(new Date(c.created_at))<2*hour ? 55000 : 15*60000));
+        if (!c.populated && now>=(retryAt.get(taskKey)||0)) {
+          retryAt.set(taskKey,now+(now-Number(new Date(c.created_at))<2*hour ? 55000 : 15*60000));
           try { await importQuestions(c,now); }
           catch(e) {
-            if (e.response?.status===429) retryAt.set(c.id,now+15*60000);
+            if (e.response?.status===429) retryAt.set(taskKey,now+15*60000);
             console.warn('[Contest questions]',c.id,e.message);
           }
         }
-        if (!syncing.has(c.id) && (!c.sync_after || +new Date(c.sync_after)<=now)) {
-          syncing.add(c.id);
+        if (!syncing.has(taskKey) && (!c.sync_after || +new Date(c.sync_after)<=now)) {
+          syncing.add(taskKey);
           sync(c,now).catch(e=>console.warn('[Contest results]',c.id,e.message))
-            .finally(()=>syncing.delete(c.id));
+            .finally(()=>syncing.delete(taskKey));
         }
       } catch(e) { console.warn('[ContestCron]',c.id,e.message); }
     }
@@ -175,6 +176,7 @@ async function runContestDiscoveryCycle() {
   finally { running=false; }
 }
 
+const runContestDiscoveryCycle=()=>require("../platform/context").each(discoverCollege);
 function initContestCron() {
   cron.schedule('* * * * *',runContestDiscoveryCycle);
   setTimeout(runContestDiscoveryCycle,1000);

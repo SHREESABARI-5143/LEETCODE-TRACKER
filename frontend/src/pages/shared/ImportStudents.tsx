@@ -80,7 +80,7 @@ function YearImportPanel({ year, counts, onCountsRefresh }: { year: number; coun
           id: String(s.id),
           registerNumber: s.registerNumber || s.rollNumber,
           name: s.name,
-          collegeEmail: s.proctorEmail || `${s.rollNumber?.toLowerCase()}@nec.edu.in`,
+          collegeEmail: s.proctorEmail || `${s.rollNumber?.toLowerCase()}@example.invalid`,
           leetcodeUsername: s.leetcodeUsername,
           section: s.section || 'A',
           batch: `Year ${s.year}`,

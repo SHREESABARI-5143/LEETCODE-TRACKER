@@ -39,7 +39,7 @@ export const swaggerHtml = `
                       type: "object",
                       required: ["collegeEmail", "password"],
                       properties: {
-                        collegeEmail: { type: "string", example: "admin@svec.edu.in" },
+                        collegeEmail: { type: "string", example: "admin@example.invalid" },
                         password: { type: "string", example: "Admin@123" }
                       }
                     }

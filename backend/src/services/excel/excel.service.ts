@@ -161,9 +161,9 @@ export class ExcelService {
 
       // Fallback email generator if omitted
       if (!email && regNo) {
-        email = `${regNo.toLowerCase()}@svec.edu.in`;
+        email = `${regNo.toLowerCase()}@example.invalid`;
       } else if (!email && leetcodeUsername) {
-        email = `${leetcodeUsername.toLowerCase()}@svec.edu.in`;
+        email = `${leetcodeUsername.toLowerCase()}@example.invalid`;
       }
 
       // Fallback section & batch

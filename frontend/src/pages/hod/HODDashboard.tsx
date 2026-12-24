@@ -216,7 +216,7 @@ export default function HODDashboard({
     deptTitle = 'Overall Department Overview';
   }
 
-  const subTitleText = `Academic Year ${institution?.academicYear || '2024-25'} · ${institution?.name || 'Nandha Engineering College'}`;
+  const subTitleText = `Academic Year ${institution?.academicYear || new Date().getFullYear()} · ${institution?.name || 'CodeTrack'}`;
 
   if (yearFilter > 0) {
     return (

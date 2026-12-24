@@ -1,0 +1,442 @@
+const router = require('express').Router();
+const limit = require('express-rate-limit');
+const bcrypt = require('bcrypt');
+const crypto = require('crypto');
+const db = require('../config/db');
+const tenant = require('./context');
+const access = require('./access');
+const b = require('./billing');
+const { check, audit, mail, tx } = b;
+const wrap = (fn) => async (req, res) => {
+  try {
+    res.set('Cache-Control', 'no-store');
+    const data = await fn(req);
+    res.json(data || { ok: true });
+    if (req.method === 'POST') void b.dispatch();
+  } catch (e) {
+    const duplicate = e.code === '23505';
+    res
+      .status(e.http || (duplicate ? 409 : 400))
+      .json({
+        error: e.http
+          ? e.message
+          : duplicate
+            ? 'Name, email or ID already registered.'
+            : 'Unable to process this request. Check the details or request a fresh link.',
+      });
+  }
+};
+const creator = access.gate('super'),
+  account = access.gate('account');
+const admin = (req, res, next) => (req.user.role === 'ADMIN' ? next() : res.sendStatus(403));
+const safe = (req, res, next) => {
+  req.studentSafe = true;
+  return access.gate('paid')(req, res, next);
+};
+router.use(limit({ windowMs: 60000, max: 400, standardHeaders: true, legacyHeaders: false }));
+const throttle = limit({ windowMs: 60000, max: 25 });
+function field(s, max = 120, min = 1) {
+  check(
+    typeof s === 'string' && s.trim().length >= min && s.trim().length <= max && !/[\x00-\x1f]/.test(s),
+    'Invalid or missing form field',
+  );
+  return s.trim();
+}
+function email(s) {
+  const e = field(s, 150).toLowerCase();
+  check(/^[^\s@]+@[a-z0-9.-]+\.[a-z]{2,}$/i.test(e), 'Enter a valid institutional email');
+  return e;
+}
+function https(s) {
+  if (!s) return null;
+  const u = new URL(field(s, 500));
+  check(u.protocol === 'https:', 'Use an HTTPS address');
+  return u.href;
+}
+function password(s) {
+  check(
+    typeof s === 'string' && s.length >= 14 && Buffer.byteLength(s) <= 72,
+    'Use at least 14 characters and at most 72 bytes.',
+  );
+  return bcrypt.hash(s, 12);
+}
+router.get('/plans', (req, res) => res.json({ plans: b.plans, ready: b.configured() }));
+async function register(req) {
+  const d = req.body;
+  const e = email(d.email);
+  const [reserved] = await db.query('SELECT slot FROM public.ct_creators WHERE email=?', [e]);
+  check(!reserved.length, 'Choose an official college email');
+  check(!/@(gmail|yahoo|hotmail|outlook|protonmail|icloud)\./.test(e), 'Use the official college domain.');
+  check(
+    /^\+?[0-9 -]{8,20}$/.test(d.phone) &&
+      Number.isInteger(+d.estimate) &&
+      +d.estimate > 0 &&
+      +d.estimate <= 10000000,
+    'Check the phone number and student count.',
+  );
+  const code = 'C' + crypto.randomBytes(5).toString('hex').toUpperCase();
+  return tx(async (q) => {
+    const [[c]] = await q.query(
+      `INSERT INTO public.ct_colleges(code,name,email,phone,address,website,representative,designation,estimate,plan)
+      VALUES (?,?,?,?,?,?,?,?,?,?) RETURNING *`,
+      [
+        code,
+        field(d.name),
+        e,
+        field(d.phone, 20),
+        field(d.address, 500),
+        https(d.website),
+        field(d.representative),
+        field(d.designation),
+        +d.estimate,
+        field(d.plan),
+      ],
+    );
+    const o = await b.order(q, c, d.plan);
+    await audit(q, c.id, req.actor || 'Registration', 'Registration received');
+    await mail(
+      q,
+      c,
+      'Verify your CodeTrack registration',
+      'Confirm your official mailbox to continue to Razorpay test checkout. Order ' + o.id,
+      'register:' + c.id,
+      'verify',
+    );
+    return { code, order: o.id, ready: b.configured() };
+  });
+}
+router.post('/register', throttle, wrap(register));
+router.post('/create', creator, wrap(register));
+router.post(
+  '/activate',
+  throttle,
+  wrap(async (req) => {
+    const { token, pass } = req.body;
+    if (/^creator\./.test(token)) {
+      const hash = crypto.createHash('sha256').update(token).digest('hex');
+      const [[u]] = await db.query(
+        'UPDATE public.ct_creators SET password_hash=?,setup_hash=NULL,version=version+1 WHERE setup_hash=? AND until_at>NOW() RETURNING email',
+        [await password(pass), hash],
+      );
+      check(u, 'Invalid or expired creator link');
+      await audit(db, null, u.email, 'Creator password set');
+      return { login: true };
+    }
+    const { mid } = b.decode(token);
+    const result = await tx(async (q) => {
+      const [[m]] = await q.query('SELECT * FROM public.ct_mail WHERE id=? AND used_at IS NULL FOR UPDATE', [
+        mid,
+      ]);
+      check(m, 'Link expired or already used');
+      const [[c]] = await q.query(
+        "SELECT * FROM public.ct_colleges WHERE id=? AND state<>'archived' FOR UPDATE",
+        [m.college_id],
+      );
+      check(c, 'College unavailable');
+      if (m.purpose === 'verify') {
+        check(c.email === m.recipient && c.state === 'pending', 'Registration unavailable');
+        await q.query('UPDATE public.ct_colleges SET verified=true WHERE id=?', [c.id]);
+        return { ...c, verified: true };
+      }
+      check(m.purpose === 'setup', 'Invalid invitation');
+      const [[u]] = await q.query(
+        'UPDATE ' +
+          tenant.schema(c.id) +
+          ".users SET password_hash=?,is_active=true,session_version=session_version+1 WHERE email=? AND role='ADMIN' RETURNING id",
+        [await password(pass), m.recipient],
+      );
+      check(u, 'Account unavailable');
+      await q.query(
+        "UPDATE public.ct_mail SET used_at=NOW() WHERE recipient=? AND college_id=? AND purpose='setup' AND used_at IS NULL",
+        [m.recipient, c.id],
+      );
+      await audit(q, c.id, m.recipient, 'Administrator password set');
+      return { login: true, code: c.code };
+    });
+    if (result.login) return result;
+    const o = await tx((q) => b.order(q, result, result.plan));
+    return b.checkout(result, o);
+  }),
+);
+async function details(c) {
+  const [orders] = await db.query(
+    'SELECT * FROM public.ct_orders WHERE college_id=? ORDER BY created_at DESC',
+    [c.id],
+  );
+  const [events] = await db.query(
+    'SELECT action,reason,created_at FROM public.ct_events WHERE college_id=? ORDER BY id DESC LIMIT 40',
+    [c.id],
+  );
+  return { ...c, status: access.status(c), orders, events };
+}
+router.get(
+  '/billing',
+  account,
+  admin,
+  wrap((req) => details(req.college)),
+);
+router.get(
+  '/session',
+  account,
+  wrap((req) => ({
+    name: req.college.name,
+    code: req.college.code,
+    logo: req.college.logo,
+    status: access.status(req.college),
+    allowed: access.allowed(req.college),
+  })),
+);
+router.post(
+  '/renew',
+  account,
+  admin,
+  wrap(async (req) => {
+    const c = req.college;
+    check(
+      !c.legacy && ['enabled', 'cancelled'].includes(c.state) && b.configured(),
+      'Renewal is unavailable. Contact support.',
+    );
+    const o = await tx((q) => b.order(q, c, req.body.plan));
+    return b.checkout(c, o);
+  }),
+);
+router.post(
+  '/cancel',
+  account,
+  admin,
+  wrap(async (req) => {
+    const reason = field(req.body.reason, 500);
+    await tx(async (q) => {
+      check(req.college.state === 'enabled', 'Subscription already stopped');
+      await q.query("UPDATE public.ct_colleges SET cancel_request=? WHERE id=? AND state='enabled'", [
+        reason,
+        req.college.id,
+      ]);
+      await audit(q, req.college.id, req.actor, 'Cancellation requested', reason);
+    });
+  }),
+);
+router.get(
+  '/colleges',
+  creator,
+  wrap(async () => {
+    const [rows] =
+      await db.query(`SELECT c.*,(SELECT coalesce(sum(amount),0) FROM public.ct_orders WHERE college_id=c.id AND status='paid') AS revenue,
+    (SELECT amount FROM public.ct_orders WHERE college_id=c.id AND status='pending') AS pending FROM public.ct_colleges c ORDER BY c.id DESC`);
+    for (const c of rows) {
+      c.status = access.status(c);
+      if (c.state === 'pending') continue;
+      const s = tenant.schema(c.id);
+      const [[usage]] = await db.query(`SELECT (SELECT count(*)::int FROM ${s}.students) AS students,
+      (SELECT count(*)::int FROM ${s}.users WHERE role<>'STUDENT' AND is_active) AS staff,
+      (SELECT string_agg(email,', ') FROM ${s}.users WHERE role='ADMIN') AS admins,
+      (SELECT count(*)::int FROM ${s}.students WHERE last_synced_at>NOW()-interval '7 days') AS synced`);
+      Object.assign(c, usage);
+    }
+    const [events] = await db.query(
+      'SELECT e.*,c.name FROM public.ct_events e LEFT JOIN public.ct_colleges c ON e.college_id=c.id ORDER BY e.id DESC LIMIT 60',
+    );
+    const [[queue]] = await db.query('SELECT count(*) AS pending FROM public.ct_mail WHERE sent_at IS NULL');
+    return { rows, events, queue, ready: b.configured() };
+  }),
+);
+async function byId(req) {
+  const [[c]] = await db.query('SELECT * FROM public.ct_colleges WHERE id=?', [+req.params.id]);
+  check(c, 'Unknown college', 404);
+  return c;
+}
+router.get(
+  '/colleges/:id',
+  creator,
+  wrap(async (req) => details(await byId(req))),
+);
+router.post(
+  '/colleges/:id/open',
+  creator,
+  wrap(async (req) => {
+    const c = await byId(req);
+    check(access.allowed(c), 'Reactivate before opening this workspace');
+    const [[u]] = await db.query(
+      'SELECT * FROM ' + tenant.schema(c.id) + ".users WHERE role='ADMIN' AND is_active ORDER BY id LIMIT 1",
+    );
+    check(u, 'An administrator must first complete setup.');
+    await audit(db, c.id, req.actor, 'College dashboard accessed');
+    const [[r]] = await db.query('SELECT version FROM public.ct_creators WHERE slot=?', [req.user.id]);
+    return access.issue(u, c, { id: req.user.id, ver: r.version });
+  }),
+);
+router.post(
+  '/colleges/:id/manage',
+  creator,
+  wrap((req) =>
+    tx(async (q) => {
+      const [[c]] = await q.query('SELECT * FROM public.ct_colleges WHERE id=? FOR UPDATE', [+req.params.id]);
+      check(c, 'Unknown college');
+      const { action, reason, days } = req.body;
+      const note = field(reason, 500);
+      if (action === 'edit') {
+        const d = req.body;
+        await q.query(
+          'UPDATE public.ct_colleges SET name=?,phone=?,address=?,website=?,logo=?,representative=?,designation=? WHERE id=?',
+          [
+            field(d.name),
+            field(d.phone, 20),
+            field(d.address, 500),
+            https(d.website),
+            https(d.logo),
+            field(d.representative),
+            field(d.designation),
+            c.id,
+          ],
+        );
+      } else if (action === 'resend' && c.state === 'pending') {
+        await mail(
+          q,
+          c,
+          'Verify your CodeTrack registration',
+          'Confirm your email to continue.',
+          'verify:' + crypto.randomUUID(),
+          'verify',
+        );
+      } else if (action === 'invite') {
+        check(c.state === 'enabled' && access.allowed(c), 'Activate this college first');
+        const e = email(req.body.email);
+        const [[u]] = await q.query(
+          `INSERT INTO ${tenant.schema(c.id)}.users AS u(name,email,role,is_active,password_hash)
+      VALUES (?,?,'ADMIN',false,'!') ON CONFLICT(email) DO UPDATE SET email=excluded.email WHERE u.role='ADMIN' AND NOT u.is_active AND u.password_hash='!' RETURNING id`,
+          [field(req.body.name), e],
+        );
+        check(u, 'Account already exists');
+        await mail(
+          q,
+          c,
+          'Your college administrator invitation',
+          'Set up your CodeTrack account for ' + e,
+          'invite:' + crypto.randomUUID(),
+          'setup',
+          e,
+        );
+      } else if (action === 'extend') {
+        check(
+          c.start_at && c.state === 'enabled' && Number.isInteger(+days) && +days >= 1 && +days <= 365,
+          'Choose 1–365 days on an enabled paid plan.',
+        );
+        await q.query(
+          'UPDATE public.ct_colleges SET expires_at=greatest(expires_at,NOW())+make_interval(days=>?::int) WHERE id=?',
+          [+days, c.id],
+        );
+      } else {
+        const state = { cancel: 'cancelled', suspend: 'suspended', activate: 'enabled', archive: 'archived' }[
+          action
+        ];
+        check(typeof state === 'string' && c.state !== 'archived', 'Invalid action');
+        if (action !== 'archive') check(c.legacy || c.start_at, 'Payment verification required');
+        if (action === 'activate')
+          check(c.state === 'suspended' || c.state === 'cancelled', 'Already enabled');
+        check(!c.legacy || action !== 'archive', 'The original workspace cannot be archived.');
+
+        const [pending] = await q.query(
+          "SELECT id FROM public.ct_orders WHERE college_id=? AND status='pending' AND link_id IS NOT NULL",
+          [c.id],
+        );
+        check(
+          !pending.length || action === 'suspend' || action === 'cancel',
+          'Resolve the open Razorpay payment link before changing access.',
+        );
+        if (!pending.length)
+          await q.query("UPDATE public.ct_orders SET status='void' WHERE college_id=? AND status='pending'", [
+            c.id,
+          ]);
+        await q.query(
+          'UPDATE public.ct_colleges SET state=?,version=version+1,cancel_request=NULL WHERE id=?',
+          [state, c.id],
+        );
+        if (action === 'cancel')
+          await mail(q, c, 'CodeTrack subscription cancelled', note, 'cancel:' + crypto.randomUUID());
+      }
+      await audit(q, c.id, req.actor, action, action === 'extend' ? days + ' days · ' + note : note);
+    }),
+  ),
+);
+async function rankings(req) {
+  const [rows] = await db.query(
+    `SELECT s.id,s.name,s.roll_number,s.year_of_study,d.name AS department,coalesce(l.total_solved,0) AS score,
+    l.easy_solved,l.medium_solved,l.hard_solved,l.ranking,l.contest_rating FROM students s LEFT JOIN departments d ON d.id=s.department_id
+    LEFT JOIN leetcode_stats l ON l.student_id=s.id WHERE s.active AND (?::text='' OR d.name=?) AND (?::int=0 OR s.year_of_study=?)
+    ORDER BY score DESC,l.ranking ASC NULLS LAST,s.roll_number ASC LIMIT 100`,
+    [req.query.dept || '', req.query.dept || '', Number(req.query.year) || 0, Number(req.query.year) || 0],
+  );
+  const [depts] = await db.query('SELECT name FROM departments ORDER BY name');
+  return { rows, depts };
+}
+router.get('/top', safe, wrap(rankings));
+router.get(
+  '/colleges/:id/top',
+  creator,
+  wrap(async (req) => {
+    const c = await byId(req);
+    check(c.legacy || c.start_at, 'No workspace yet');
+    return tenant.run(c.id, () => rankings(req));
+  }),
+);
+router.get(
+  '/roster',
+  account,
+  admin,
+  wrap(async (req) => {
+    check(access.allowed(req.college), 'Subscription required', 402);
+    const [rows] = await db.query(
+      'SELECT s.id,s.name,s.roll_number,s.active,s.year_of_study,u.email FROM students s LEFT JOIN users u ON s.id=u.student_id ORDER BY s.roll_number',
+    );
+    const [depts] = await db.query('SELECT id,name FROM departments');
+    return { rows, depts };
+  }),
+);
+router.post(
+  '/roster',
+  safe,
+  admin,
+  wrap((req) =>
+    tx(async (q) => {
+      const d = req.body;
+      let id = +d.id;
+      if (!id) {
+        check(
+          [1, 2, 3, 4].includes(+d.year) && /^[A-Za-z0-9_-]{1,100}$/.test(d.handle),
+          'Check year and LeetCode ID',
+        );
+        const [[st]] = await q.query(
+          'INSERT INTO students(name,roll_number,year_of_study,department_id,leetcode_username) VALUES(?,?,?,?,?) RETURNING id',
+          [field(d.name), field(d.roll, 30), +d.year, +d.department || null, field(d.handle)],
+        );
+        id = st.id;
+      }
+      const [[st]] = await q.query('UPDATE students SET active=? WHERE id=? RETURNING name', [
+        d.active !== false,
+        id,
+      ]);
+      check(st, 'Unknown student');
+      if (d.email)
+        await q.query(
+          "INSERT INTO users(name,email,password_hash,role,student_id) VALUES(?,?,?,'STUDENT',?)",
+          [st.name, email(d.email), await password(d.pass), id],
+        );
+      if (d.active === false)
+        await q.query('UPDATE users SET session_version=session_version+1 WHERE student_id=?', [id]);
+      await audit(q, req.college.id, req.actor, 'Student account updated', String(id));
+    }),
+  ),
+);
+router.get(
+  '/student',
+  safe,
+  wrap(async (req) => {
+    check(req.user.role === 'STUDENT', 'Student login required', 403);
+    const [[row]] = await db.query(
+      'SELECT s.name,s.roll_number,s.leetcode_username,s.year_of_study,d.name department,l.* FROM students s LEFT JOIN departments d ON d.id=s.department_id LEFT JOIN leetcode_stats l ON l.student_id=s.id WHERE s.id=?',
+      [req.user.student_id],
+    );
+    return row;
+  }),
+);
+module.exports = router;

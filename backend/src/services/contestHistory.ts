@@ -30,6 +30,7 @@ async function migrate(conn) {
     );
   `);
   // Some installations migrated from Prisma. IDs differ, so match by handle and slug.
+  if(require('../platform/context').current()!==1) return;
   const [legacy] = await conn.query(`SELECT to_regclass('public."ContestResult"') IS NOT NULL
     AND to_regclass('public."Student"') IS NOT NULL AS present`);
   if (legacy[0].present) {

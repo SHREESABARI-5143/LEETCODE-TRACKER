@@ -30,7 +30,7 @@ import ProctorAlerts from './pages/proctor/ProctorAlerts';
 import ProctorProgress from './pages/proctor/ProctorProgress';
 
 // Student
-import StudentDashboard from './pages/student/StudentDashboard';
+import Platform from './pages/Platform';
 
 // Shared
 import StudentProfile from './pages/shared/StudentProfile';
@@ -39,7 +39,7 @@ import ImportStudents from './pages/shared/ImportStudents';
 function RoleRedirect() {
   const { user } = useAuthStore();
   if (!user) return <Navigate to="/login" replace />;
-  const routes: Record<string, string> = { placement: '/hod/reports', admin: '/admin', hod: '/hod', proctor: '/proctor', student: '/student' };
+  const routes: Record<string, string> = { super_admin:'/platform', placement: '/hod/reports', admin: '/admin', hod: '/hod', proctor: '/proctor', student: '/student' };
   return <Navigate to={routes[user.role] || '/login'} replace />;
 }
 
@@ -54,12 +54,30 @@ export default function App() {
     }
   }, [user]);
 
+  useEffect(()=>{
+    if(!user || user.role==='super_admin') return;
+    const verify=async()=>{
+      const {token}=useAuthStore.getState();
+      try{
+        const res=await fetch('/api/platform/session',{headers:{Authorization:'Bearer '+token}});
+        if(token!==useAuthStore.getState().token)return;
+        if(res.status===401){useAuthStore.setState({user:null,token:null,refreshToken:null,institution:null});location.replace('/login');return;}
+        if(res.ok){
+          const info=await res.json();
+          useAuthStore.setState({institution:info});
+          if(!info.allowed && !['/subscription','/activate','/subscription-result','/partner'].includes(location.pathname))location.replace('/subscription');
+        }
+      }catch{}
+    };
+    verify();const timer=setInterval(verify,60000);return ()=>clearInterval(timer);
+  },[user]);
   return (
     <BrowserRouter>
       <Toaster position="top-right" toastOptions={{
         style: { background: '#111827', color: '#f1f5f9', border: '1px solid #1f2937' },
       }} />
       <Routes>
+        {['/partner','/activate','/platform','/subscription','/subscription-result','/top','/roster'].map(path=><Route key={path} path={path} element={<Platform/>}/>)}
         {/* Public */}
         <Route path="/login" element={<LoginPage />} />
         <Route path="/" element={<RoleRedirect />} />
@@ -107,10 +125,10 @@ export default function App() {
         {/* Student */}
         <Route element={<ProtectedRoute allowedRoles={['student']} />}>
           <Route element={<AppShell />}>
-            <Route path="/student"             element={<StudentDashboard />} />
-            <Route path="/student/profile"     element={<StudentDashboard />} />
-            <Route path="/student/contests"    element={<StudentDashboard />} />
-            <Route path="/student/rankings"    element={<StudentDashboard />} />
+            <Route path="/student"             element={<Platform />} />
+            <Route path="/student/profile"     element={<Platform />} />
+            <Route path="/student/contests"    element={<Platform />} />
+            <Route path="/student/rankings"    element={<Platform />} />
           </Route>
         </Route>
 

@@ -19,6 +19,9 @@ interface NavItem {
 }
 
 const NAV_ITEMS: NavItem[] = [
+  {label:'Top 100',path:'/top',icon:<Trophy size={18}/>,roles:['admin','hod','placement','proctor','student']},
+  {label:'Subscription',path:'/subscription',icon:<ShieldCheck size={18}/>,roles:['admin']},
+  {label:'Student accounts',path:'/roster',icon:<Users size={18}/>,roles:['admin']},
   // Admin & HOD Navigation
   { label: 'Dashboard',     path: '/admin',          icon: <LayoutDashboard size={18} />, roles: ['admin'] },
   { label: 'Dashboard',     path: '/hod',            icon: <LayoutDashboard size={18} />, roles: ['hod'] },
@@ -70,12 +73,12 @@ export default function Sidebar() {
     >
       {/* Logo */}
       <div className="flex items-center gap-3 px-4 py-5" style={{ borderBottom: '1px solid #E5E7EB', minHeight: 64 }}>
-        <img src="/compass.svg" alt="" className="w-9 h-9 shrink-0" />
+        <img src={institution?.logo || "/compass.svg"} alt="" className="w-9 h-9 shrink-0" />
         {!sidebarCollapsed && (
           <div className="animate-fade-in">
             <div className="font-semibold text-sm leading-tight" style={{ color: '#1F2933' }}>CodeTrack</div>
             <div className="text-xs font-medium" style={{ color: '#6B7280' }}>
-              {institution?.code || 'NEC'} · {institution?.defaultDepartmentCode || 'DEPT'}
+              {institution?.name || 'College workspace'}
             </div>
           </div>
         )}

@@ -14,7 +14,9 @@ if (!fs.existsSync(uploadsDir)) {
 
 const storage = multer.diskStorage({
   destination: (req, file, cb) => {
-    cb(null, uploadsDir);
+    const dir=path.join(uploadsDir,String(req.college.id));
+    fs.mkdirSync(dir,{recursive:true,mode:0o700});
+    cb(null,dir);
   },
   filename: (req, file, cb) => {
     const uniqueSuffix = Date.now() + '-' + Math.round(Math.random() * 1e9);
@@ -38,7 +40,7 @@ const upload = multer({
 router.use(authenticateToken, requireRole('ADMIN', 'HOD'));
 router.use(scopeMiddleware);
 
-router.post('/', upload.single('file'), uploadController.uploadStudents);
+router.post('/', upload.single('file'), (req,res,next)=>require('../platform/context').run(req.college.id,()=>uploadController.uploadStudents(req,res,next)));
 router.post('/commit', uploadController.commitUpload);
 router.get('/history', uploadController.getUploadHistory);
 router.get('/template', uploadController.downloadTemplate);

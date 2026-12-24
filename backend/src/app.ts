@@ -16,14 +16,18 @@ const profileRouter = require('./routes/profile');
 const configRouter = require('./routes/config');
 
 const app = express();
+if(process.env.RENDER==='true') app.set('trust proxy',1);
+app.use((req,res,next)=>{if(req.path.startsWith('/api/'))res.set('Cache-Control','no-store');next()});
 
 app.use(helmet({contentSecurityPolicy: {directives: {
   fontSrc: ["'self'", 'data:', 'https://fonts.gstatic.com'],
   imgSrc: ["'self'", 'data:', 'blob:', 'https:']
 }}}));
 if (process.env.CORS_ORIGIN) app.use(cors({ origin: process.env.CORS_ORIGIN }));
+app.post('/api/platform/webhook',express.raw({type:'application/json',limit:'256kb'}),require('./platform/billing').webhook);
 app.use(express.json({ limit: '10mb' }));
 app.use(express.urlencoded({ extended: true }));
+app.use('/api/platform',require('./platform/routes'));
 if (process.env.NODE_ENV !== 'production') app.use(morgan('dev'));
 
 // Mount routes under both /api and /api/v1 prefixes for complete compatibility

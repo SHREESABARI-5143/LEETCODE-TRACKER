@@ -23,8 +23,8 @@ async function uploadStudents(req, res, next) {
     let dbProctors = [];
     
     if (parseResult.valid.length > 0) {
-      const conn = await pool.getConnection();
-      try {
+      const conn = pool;
+      {
         // Fetch proctors and their aliases
         const [proctors] = await conn.query(`SELECT id, full_name, normalized_name, department FROM proctors WHERE is_active = true`);
         dbProctors = proctors;
@@ -49,8 +49,6 @@ async function uploadStudents(req, res, next) {
              mapped.push({ ...student, proctor_id: null, proctor_name: null }); // no proctor provided
           }
         }
-      } finally {
-        conn.release();
       }
     }
 
@@ -127,25 +125,25 @@ async function commitUpload(req, res, next) {
               } else if (autoCreateProctors || student.proctor_id === 'AUTO_CREATE') {
                 // Auto create missing proctor
                 let emailName = normName || 'proctor';
-                let email = `${emailName}@svec.edu.in`;
+                let email = `${emailName}@example.invalid`;
                 let attempt = 0;
                 while (true) {
                   const [chk] = await conn.query('SELECT id FROM users WHERE email = ?', [email]);
                   if (chk.length === 0) break;
                   attempt++;
-                  email = `${emailName}${attempt}@svec.edu.in`;
+                  email = `${emailName}${attempt}@example.invalid`;
                 }
 
-                const defaultPassHash = await bcrypt.hash('Proctor@123', 10);
+                const defaultPassHash = await bcrypt.hash(require('crypto').randomBytes(32).toString('hex'), 12);
                 const [insertUser] = await conn.query(
-                  `INSERT INTO users (name, email, password_hash, role, is_active, created_at) VALUES (?, ?, ?, 'PROCTOR', TRUE, CURRENT_TIMESTAMP)`,
+                  `INSERT INTO users (name, email, password_hash, role, is_active, created_at) VALUES (?, ?, ?, 'PROCTOR', TRUE, CURRENT_TIMESTAMP) RETURNING id`,
                   [rawNameClean, email, defaultPassHash]
                 );
                 const userId = insertUser.insertId;
 
                 const [insertProctor] = await conn.query(
                   `INSERT INTO proctors (user_id, full_name, normalized_name, designation, department, is_active, created_at)
-                   VALUES (?, ?, ?, 'Faculty Proctor', 'CSE', TRUE, CURRENT_TIMESTAMP)`,
+                   VALUES (?, ?, ?, 'Faculty Proctor', 'CSE', TRUE, CURRENT_TIMESTAMP) RETURNING id`,
                   [userId, rawNameClean, normName]
                 );
                 finalProctorId = insertProctor.insertId;

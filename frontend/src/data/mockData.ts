@@ -62,7 +62,7 @@ const generateContests = (rating: number): ContestEntry[] => {
 export const PROCTORS: Proctor[] = Array.from({ length: 12 }, (_, i) => ({
   id: `proctor-${i + 1}`,
   name: `${proctorFirstNames[i % proctorFirstNames.length]} ${proctorLastNames[i % proctorLastNames.length]}`,
-  email: `proctor${i + 1}@svec.edu.in`,
+  email: `proctor${i + 1}@example.invalid`,
   designation: i < 4 ? 'Assistant Professor' : i < 8 ? 'Associate Professor' : 'Professor',
   sections: [],
   studentIds: [],
@@ -74,7 +74,7 @@ const generateStudent = (id: string, idx: number, year: 1|2|3|4, section: string
   const lastName = lastNames[idx % lastNames.length];
   const name = `${firstName} ${lastName}`;
   const regNo = `${batchYear}CS${String(idx + 1).padStart(3, '0')}`;
-  const email = `${firstName.toLowerCase()}.${lastName.toLowerCase()}${idx}@svec.edu.in`;
+  const email = `${firstName.toLowerCase()}.${lastName.toLowerCase()}${idx}@example.invalid`;
   const lcUser = `${firstName.toLowerCase()}_${lastName.toLowerCase()}${rand(10, 99)}`;
 
   // Year-based difficulty ranges
@@ -180,16 +180,16 @@ export const STUDENTS = allStudents;
 
 // ─── USERS ───────────────────────────────────────────────────────────────────
 export const DEMO_USERS: User[] = [
-  { id: 'u-admin', name: 'Admin User', email: 'admin@svec.edu.in', role: 'admin' },
-  { id: 'u-hod',   name: 'Dr. P. Venkatesan', email: 'hod@svec.edu.in',   role: 'hod' },
+  { id: 'u-admin', name: 'Admin User', email: 'admin@example.invalid', role: 'admin' },
+  { id: 'u-hod',   name: 'Dr. P. Venkatesan', email: 'hod@example.invalid',   role: 'hod' },
   { id: 'u-p1',    name: PROCTORS[0].name,  email: PROCTORS[0].email, role: 'proctor', proctorId: PROCTORS[0].id },
   { id: 'u-p2',    name: PROCTORS[1].name,  email: PROCTORS[1].email, role: 'proctor', proctorId: PROCTORS[1].id },
   { id: 'u-s1',    name: STUDENTS[0].name,  email: STUDENTS[0].email, role: 'student', studentId: STUDENTS[0].id },
 ];
 
 export const DEMO_CREDENTIALS: Record<string, { password: string; userId: string }> = {
-  'admin@svec.edu.in':     { password: 'Admin@123',   userId: 'u-admin' },
-  'hod@svec.edu.in':       { password: 'HOD@1234',    userId: 'u-hod' },
+  'admin@example.invalid':     { password: 'Admin@123',   userId: 'u-admin' },
+  'hod@example.invalid':       { password: 'HOD@1234',    userId: 'u-hod' },
   [PROCTORS[0].email]:     { password: 'Proctor@123', userId: 'u-p1' },
   [PROCTORS[1].email]:     { password: 'Proctor@123', userId: 'u-p2' },
   [STUDENTS[0].email]:     { password: 'Student@123', userId: 'u-s1' },

@@ -6,11 +6,12 @@ export interface User {
   id: number;
   name: string;
   email: string;
-  role: 'admin' | 'placement' | 'hod' | 'proctor';
+  role: 'super_admin' | 'student' | 'admin' | 'placement' | 'hod' | 'proctor';
   department_id?: number | null;
   departmentId?: number | null;
   departmentName?: string | null;
   departmentCode?: string | null;
+  operator?: boolean;
   institutionName?: string;
   institutionCode?: string;
 }
@@ -22,12 +23,15 @@ interface AuthState {
   institution: {
     name: string;
     code: string;
+    logo?: string;
+    allowed?: boolean;
+    status?: string;
     defaultDepartmentCode: string;
     academicYear: string;
   } | null;
   isLoading: boolean;
   error: string | null;
-  login: (email: string, password: string) => Promise<boolean>;
+  login: (email: string, password: string, collegeCode?: string) => Promise<boolean>;
   logout: () => Promise<void>;
   fetchCurrentUser: () => Promise<void>;
   clearError: () => void;
@@ -43,10 +47,10 @@ export const useAuthStore = create<AuthState>()(
       isLoading: false,
       error: null,
 
-      login: async (email, password) => {
+      login: async (email, password, collegeCode = "") => {
         set({ isLoading: true, error: null });
         try {
-          const res = await authApi.login(email, password);
+          const res = await authApi.login(email, password, collegeCode);
           const { user, accessToken, refreshToken } = res.data;
 
           const formattedUser: User = {
@@ -61,6 +65,7 @@ export const useAuthStore = create<AuthState>()(
 
           set({
             user: formattedUser,
+            institution: user.college,
             token: accessToken,
             refreshToken: refreshToken || null,
             isLoading: false,
@@ -79,7 +84,7 @@ export const useAuthStore = create<AuthState>()(
         try {
           await authApi.logout();
         } catch (e) {}
-        set({ user: null, token: null, refreshToken: null });
+        set({ user: null, token: null, refreshToken: null, institution:null });
       },
 
       fetchCurrentUser: async () => {
@@ -106,7 +111,7 @@ export const useAuthStore = create<AuthState>()(
       clearError: () => set({ error: null }),
     }),
     {
-      name: 'codetrack-auth-v2',
+      name: 'codetrack-auth-v3',
       partialize: (s) => ({ user: s.user, token: s.token, refreshToken: s.refreshToken, institution: s.institution })
     }
   )

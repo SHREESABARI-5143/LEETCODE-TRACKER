@@ -1,0 +1,230 @@
+.ct {
+  background: #f5f6f6;
+  min-height: 100vh;
+  color: #1f2933;
+  font-size: 14px;
+  line-height: 1.55;
+}
+.ct header,
+.ct .line {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: 12px;
+}
+.ct header {
+  padding: 16px 5%;
+  border-bottom: 1px solid #e6e8e9;
+  background: white;
+}
+.ct header a:first-child {
+  color: #1f2933;
+  font-size: 18px;
+}
+.ct header span {
+  color: #64748b;
+}
+.ct main {
+  width: min(92%, 1350px);
+  margin: auto;
+  padding: 36px 0 80px;
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  gap: 22px;
+}
+.ct section,
+.ct article {
+  min-width: 0;
+  border: 1px solid #e1e5ea;
+  background: white;
+  border-radius: 16px;
+  padding: clamp(16px, 2.3vw, 32px);
+  box-shadow: 0 2px 4px #1f293306;
+  overflow-wrap: anywhere;
+}
+.ct h1,
+.ct h2,
+.ct h3 {
+  font-weight: 700;
+  letter-spacing: -0.025em;
+}
+.ct h1 {
+  font-size: clamp(24px, 3vw, 34px);
+}
+.ct h2 {
+  font-size: 21px;
+}
+.ct p,
+.ct .line,
+.ct form,
+.ct details {
+  margin: 14px 0;
+}
+.ct p {
+  color: #526173;
+}
+.ct small {
+  color: #81601f;
+  text-transform: uppercase;
+  font-size: 11px;
+  font-weight: 700;
+  letter-spacing: 0.07em;
+}
+.ct button,
+.ct a {
+  font-weight: 600;
+  cursor: pointer;
+  color: #86580d;
+  display: inline-flex;
+  align-items: center;
+  gap: 7px;
+}
+.ct button,
+.ct .primary {
+  padding: 10px 15px;
+  border: 1px solid #dce0e4;
+  border-radius: 9px;
+  background: white;
+  white-space: normal;
+}
+.ct .primary {
+  background: #a96e0b;
+  color: white;
+  border-color: #a96e0b;
+}
+.ct button:hover,
+.ct a:hover {
+  filter: brightness(0.91);
+}
+.ct button:disabled {
+  opacity: 0.65;
+}
+.ct .ct-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(min(245px, 100%), 1fr));
+  gap: 16px;
+  margin: 18px 0;
+}
+.ct .metrics {
+  grid-template-columns: repeat(auto-fit, minmax(min(168px, 100%), 1fr));
+  margin: 0;
+}
+.ct .metrics section {
+  padding: 18px;
+}
+.ct strong {
+  display: block;
+  font-size: 24px;
+}
+.ct input,
+.ct select {
+  width: 100%;
+  padding: 11px 12px;
+  border: 1px solid #d6dde5;
+  border-radius: 9px;
+  background: white;
+  color: #182535;
+  font-weight: 400;
+  margin-top: 5px;
+}
+.ct input:focus,
+.ct select:focus {
+  outline: 2px solid #c58a22;
+}
+.ct label {
+  font-weight: 600;
+  font-size: 13px;
+}
+.ct .scroll {
+  overflow: auto;
+  max-height: 62vh;
+  margin-top: 15px;
+}
+.ct table {
+  width: 100%;
+  white-space: nowrap;
+  text-align: left;
+  font-size: 13px;
+}
+.ct td,
+.ct th {
+  padding: 13px 15px;
+  border-bottom: 1px solid #e8ebef;
+}
+.ct th {
+  position: sticky;
+  top: 0;
+  color: #536174;
+  background: #f6f7f9;
+  z-index: 1;
+}
+.ct tr:hover {
+  background: #fffaf1;
+}
+.ct .note,
+.ct .tag {
+  color: #905507;
+  background: #fff4da;
+  border-radius: 8px;
+  padding: 10px;
+}
+.ct .tag {
+  padding: 5px 10px;
+  font-size: 12px;
+  font-weight: 600;
+}
+.ct .enabled {
+  background: #e2f7ec;
+  color: #176244;
+}
+.ct [role='alert'] {
+  color: #a22b29;
+}
+.ct .checkout {
+  text-align: center;
+}
+.ct .checkout img {
+  margin: auto;
+}
+.ct summary {
+  cursor: pointer;
+}
+.ct main > section:only-child {
+  width: min(100%, 1000px);
+  margin: auto;
+}
+@media (max-width: 600px) {
+  .ct header span {
+    order: 3;
+    width: 100%;
+  }
+  .ct main {
+    padding-top: 20px;
+  }
+  .ct .metrics {
+    grid-template-columns: 1fr 1fr;
+  }
+  .ct strong {
+    font-size: 19px;
+  }
+  .ct .metrics section {
+    padding: 12px;
+  }
+}
+@media print {
+  body * {
+    visibility: hidden;
+  }
+  .ct .receipt,
+  .ct .receipt * {
+    visibility: visible;
+  }
+  .ct .receipt {
+    position: absolute;
+    inset: 0;
+  }
+  .ct .receipt button {
+    display: none;
+  }
+}

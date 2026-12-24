@@ -368,7 +368,7 @@ function startSyncTask({ students, departmentId = null }) {
     error: null
   };
 
-  tasksMap.set(taskId, task);
+  tasksMap.set(require('../platform/context').current()+':'+taskId, task);
 
   // Execute in background
   executeBatchSync(
@@ -409,7 +409,7 @@ function startSyncTask({ students, departmentId = null }) {
  * Get current status of a background task.
  */
 function getTaskStatus(taskId) {
-  const task = tasksMap.get(taskId);
+  const task = tasksMap.get(require('../platform/context').current()+':'+taskId);
   if (!task) {
     return null;
   }

@@ -14,9 +14,9 @@ router.post('/sync-all', studentController.syncAllStudents);
 router.post('/refresh-all', studentController.refreshAllStudents);
 router.post('/refresh-by-year/:year', studentController.refreshStudentsByYear);
 router.get('/:id', studentController.getStudentById);
-router.put('/:id', studentController.updateStudent);
+router.put('/:id', requireRole('ADMIN','HOD'),studentController.updateStudent);
 router.put('/:id/assign-proctor', requireRole('ADMIN', 'HOD'), studentController.assignProctor);
 router.post('/:id/sync', studentController.syncStudent);
-router.delete('/:id', studentController.deleteStudent);
+router.delete('/:id', requireRole('ADMIN','HOD'),studentController.deleteStudent);
 
 module.exports = router;

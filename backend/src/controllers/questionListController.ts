@@ -48,7 +48,7 @@ async function createQuestionList(req, res, next) {
       : req.scope.userDepartmentId;
 
     const [insertList] = await pool.query(
-      'INSERT INTO question_lists (name, contest_number, contest_type, department_id, created_at) VALUES (?, ?, ?, ?, NOW())',
+      'INSERT INTO question_lists (name, contest_number, contest_type, department_id, created_at) VALUES (?, ?, ?, ?, NOW()) RETURNING id',
       [name.trim(), contest_number ? parseInt(contest_number, 10) : null, contest_type || null, targetDeptId]
     );
 

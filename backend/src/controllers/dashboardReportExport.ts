@@ -247,7 +247,7 @@ module.exports = async function exportDashboardReportExcel(req, res, next) {
       filename = '',
     } = req.body || {};
 
-    const institutionName = process.env.INSTITUTION_NAME || 'CodeTrack';
+    const institutionName = req.college.name;
     const generatedAt = new Date().toLocaleString('en-IN', {
       day: '2-digit',
       month: 'short',

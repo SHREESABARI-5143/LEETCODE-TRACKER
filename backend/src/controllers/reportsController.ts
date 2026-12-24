@@ -65,7 +65,7 @@ async function exportReportExcel(req, res, next) {
       params
     );
 
-    const institutionName = process.env.INSTITUTION_NAME || 'Institution';
+    const institutionName = req.college.name;
     const buffer = excelService.generateMultiSheetReportExcel({
       overall,
       yearWise,

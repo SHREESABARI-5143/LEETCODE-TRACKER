@@ -1,7 +1,7 @@
 const express = require('express');
 const router = express.Router();
 const pool = require('../config/db');
-const { authenticateToken } = require('../middleware/authMiddleware');
+const { authenticateToken,requireRole } = require('../middleware/authMiddleware');
 const scopeMiddleware = require('../middleware/scopeMiddleware');
 const contestController = require('../controllers/contestController');
 const proctorController = require('../controllers/proctorController');
@@ -56,7 +56,7 @@ router.get('/sync/status', (req, res) => {
 router.get('/contests/upcoming', contestController.getUpcomingContest);
 router.post('/contests/verify-question', contestController.verifyQuestion);
 router.post('/contests/match-slug', contestController.matchSlug);
-router.post('/contests', contestController.createContest);
+router.post('/contests', requireRole('ADMIN','HOD'),contestController.createContest);
 router.get('/contests', contestController.getContests);
 router.get('/contests/current', contestController.getCurrentContest);
 router.get('/contests/:contestSlug', contestController.getContestDetail);

@@ -168,7 +168,7 @@ export default function StudentProfile() {
         id: String(st.id),
         registerNumber: st.rollNumber || st.registerNumber,
         name: st.name,
-        collegeEmail: st.proctorEmail || `${st.rollNumber?.toLowerCase()}@nec.edu.in`,
+        collegeEmail: st.proctorEmail || `${st.rollNumber?.toLowerCase()}@example.invalid`,
         year: st.year || st.yearOfStudy || 1,
         section: 'A',
         batch: `202${(st.year||1)+1}–202${(st.year||1)+5}`,

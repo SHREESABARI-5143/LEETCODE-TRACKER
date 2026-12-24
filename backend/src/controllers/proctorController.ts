@@ -96,7 +96,7 @@ async function getProctorPerformance(req, res, next) {
           proctorMap.set(assignedProctorId, {
             id: String(assignedProctorId),
             name: s.proctor_name || `Faculty Proctor (${assignedProctorId})`,
-            email: s.proctor_email || 'proctor@svec.edu.in',
+            email: s.proctor_email || 'proctor@example.invalid',
             year,
             students: []
           });

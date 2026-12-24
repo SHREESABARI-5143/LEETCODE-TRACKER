@@ -3,7 +3,7 @@ const authService = require('../services/authService');
 async function login(req, res, next) {
   try {
     const { email, password } = req.body;
-    const result = await authService.login(email, password);
+    const result = await authService.login(email, password,req.body.collegeCode);
 
     res.cookie('token', result.accessToken, {
       httpOnly: true,
@@ -52,9 +52,9 @@ async function getCurrentUser(req, res, next) {
     res.json({
       user: req.user,
       institution: {
-        name: process.env.INSTITUTION_NAME || 'Sri Venkateswara Engineering College',
-        code: process.env.INSTITUTION_CODE || 'SVEC',
-        defaultDepartmentCode: process.env.DEPARTMENT_CODE || 'CSE',
+        name: req.college.name,
+        code: req.college.code, logo:req.college.logo,
+        defaultDepartmentCode: req.user.department_code || '',
         academicYear: process.env.ACADEMIC_YEAR || '2025–26'
       }
     });

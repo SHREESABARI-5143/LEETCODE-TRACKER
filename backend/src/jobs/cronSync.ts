@@ -6,7 +6,7 @@ const syncEngine = require('../services/syncEngine');
 
 let isSyncRunning = false;
 
-async function runScheduledSync() {
+async function syncCollege() {
   if (isSyncRunning) {
     console.log('[CronSync] Previous sync cycle still in progress, skipping.');
     return;
@@ -52,6 +52,7 @@ async function runScheduledSync() {
   }
 }
 
+const runScheduledSync=()=>require("../platform/context").each(syncCollege);
 function initCronScheduler() {
   const hours = parseInt(process.env.CRON_INTERVAL_HOURS, 10) || 6;
   const cronExpression = `0 */${hours} * * *`;
@@ -69,7 +70,7 @@ function initCronScheduler() {
     async () => {
       console.log('[Scheduler 05:30 AM IST] Triggering full daily rollover sequence...');
       try {
-        await baselineService.executeFullRolloverSequence(false);
+        await require('../platform/context').each(()=>baselineService.executeFullRolloverSequence(false));
         await runScheduledSync();
       } catch (err) {
         console.error('[Scheduler 05:30 AM IST] Rollover error:', err);

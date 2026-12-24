@@ -9,6 +9,7 @@ async function listUsers(req, res, next) {
               d.name AS department_name, d.code AS department_code
        FROM users u
        LEFT JOIN departments d ON u.department_id = d.id
+       WHERE u.role<>'STUDENT' AND (current_schema()<>'public' OR NOT EXISTS(SELECT 1 FROM public.ct_creators WHERE email=lower(u.email)))
        ORDER BY u.created_at DESC`
     );
     res.json(users);
@@ -47,6 +48,8 @@ async function updateUser(req, res, next) {
       updates.push('email = ?');
       params.push(email.trim().toLowerCase());
     }
+    if(role && !['ADMIN','PLACEMENT','HOD','PROCTOR'].includes(String(role).toUpperCase())) return res.sendStatus(400);
+    if(role || password || is_active===false || email) updates.push('session_version=session_version+1');
     if (role) {
       updates.push('role = ?');
       params.push(role.toUpperCase());
@@ -60,6 +63,7 @@ async function updateUser(req, res, next) {
       params.push(Boolean(is_active));
     }
     if (password) {
+      if(typeof password!=="string"||password.length<14||Buffer.byteLength(password)>72)return res.status(400).json({error:"Use a unique password of 14–72 bytes."});
       const hash = await bcrypt.hash(password, 12);
       updates.push('password_hash = ?');
       params.push(hash);

@@ -6,28 +6,29 @@ import { useAuthStore } from '../../store/authStore';
 export default function LoginPage() {
   const navigate = useNavigate();
   const { login, user, isLoading, error, clearError, institution } = useAuthStore();
+  const [code,setCode]=useState(new URLSearchParams(location.search).get('college')||'');
   const [email, setEmail] = useState('');
   const [password, setPassword] = useState('');
   const [showPw, setShowPw] = useState(false);
 
   useEffect(() => {
     if (user) {
-      const routes: Record<string, string> = { admin: '/admin', hod: '/hod', proctor: '/proctor', placement: '/hod/reports' };
-      navigate(routes[user.role] || '/');
+      const routes: Record<string, string> = { super_admin:'/platform', student:'/student', admin: '/admin', hod: '/hod', proctor: '/proctor', placement: '/hod/reports' };
+      navigate(institution?.allowed===false ? '/subscription' : routes[user.role] || '/');
     }
   }, [user, navigate]);
 
   const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
     clearError();
-    const success = await login(email, password);
+    const success = await login(email, password,code.trim());
     if (success) {
       // Handled by useEffect redirect
     }
   };
 
-  const instName = institution?.name || 'Nandha Engineering College';
-  const instCode = institution?.code || 'NEC';
+  const instName = 'CodeTrack';
+  const instCode = 'LeetCode Analytics';
 
   return (
     <div className="min-h-screen flex" style={{ background: '#F4F6F5' }}>
@@ -54,7 +55,7 @@ export default function LoginPage() {
           <div className="grid grid-cols-2 gap-3">
             {[
               { n: 'Live Sync', label: 'LeetCode GraphQL' },
-              { n: '4 Roles', label: 'Admin, HOD, Proctor, Placement' },
+              { n: 'College access', label: 'Students, faculty and administrators' },
               { n: 'Daily Ranks', label: 'Automated Snapshots' },
               { n: 'Export', label: 'Multi-Sheet Excel' },
             ].map(s => (
@@ -84,6 +85,9 @@ export default function LoginPage() {
           </div>
 
           <form onSubmit={handleSubmit} className="space-y-4">
+            <label className="text-sm font-medium block text-gray-600">College ID <span className="font-normal text-xs">(leave blank for original or creator accounts)</span>
+              <input className="input w-full mt-1" autoComplete="organization" placeholder="College ID from your welcome email" value={code} onChange={e=>setCode(e.target.value)} />
+            </label>
             <div>
               <label className="text-sm font-medium block mb-1.5" style={{ color: '#6B7280' }}>Email Address</label>
               <div className="relative">
@@ -138,6 +142,7 @@ export default function LoginPage() {
               )}
             </button>
           </form>
+          <a href="/partner" className="block text-center mt-5 text-sm font-semibold text-amber-800 underline">Register Your College / Subscribe Your Institution</a>
 
           <p className="text-xs text-center mt-8" style={{ color: '#9CA3AF' }}>
             {instName}

@@ -8,7 +8,7 @@ function getAuthHeader(): Record<string, string> {
     'Content-Type': 'application/json',
   };
   try {
-    const authStorage = localStorage.getItem('codetrack-auth-v2');
+    const authStorage = localStorage.getItem('codetrack-auth-v3');
     if (authStorage) {
       const parsed = JSON.parse(authStorage);
       const token = parsed?.state?.token;
@@ -39,7 +39,7 @@ async function request(url: string, options: RequestInit = {}): Promise<any> {
   // Handle token refresh on 401
   if (res.status === 401 && !url.includes('/auth/login') && !url.includes('/auth/refresh')) {
     try {
-      const authStorage = localStorage.getItem('codetrack-auth-v2');
+      const authStorage = localStorage.getItem('codetrack-auth-v3');
       const parsed = authStorage ? JSON.parse(authStorage) : null;
       const refreshToken = parsed?.state?.refreshToken;
 
@@ -55,24 +55,24 @@ async function request(url: string, options: RequestInit = {}): Promise<any> {
           if (refreshData?.accessToken && parsed?.state) {
             parsed.state.token = refreshData.accessToken;
             parsed.state.refreshToken = refreshData.refreshToken || refreshToken;
-            localStorage.setItem('codetrack-auth-v2', JSON.stringify(parsed));
+            localStorage.setItem('codetrack-auth-v3', JSON.stringify(parsed));
 
             // Retry original request with new token
             return request(url, options);
           }
         } else {
           // Force logout
-          localStorage.removeItem('codetrack-auth-v2');
+          localStorage.removeItem('codetrack-auth-v3');
           window.location.href = '/login';
           return { data: null, status: 401 };
         }
       } else {
-        localStorage.removeItem('codetrack-auth-v2');
+        localStorage.removeItem('codetrack-auth-v3');
         window.location.href = '/login';
         return { data: null, status: 401 };
       }
     } catch (e) {
-      localStorage.removeItem('codetrack-auth-v2');
+      localStorage.removeItem('codetrack-auth-v3');
       window.location.href = '/login';
       return { data: null, status: 401 };
     }
@@ -98,10 +98,10 @@ async function request(url: string, options: RequestInit = {}): Promise<any> {
 }
 
 export const authApi = {
-  login: (email: string, password: string) =>
+  login: (email: string, password: string, collegeCode: string) =>
     request('/api/auth/login', {
       method: 'POST',
-      body: JSON.stringify({ email, password }),
+      body: JSON.stringify({ email, password, collegeCode }),
     }),
   logout: () =>
     request('/api/auth/logout', {

@@ -41,14 +41,14 @@ async function createDepartment(req, res, next) {
     const finalCode = code || name.split(/\\s+/).map(w => w[0]).join('').toUpperCase().substring(0, 5);
 
     const [result] = await pool.query(
-      'INSERT INTO departments (name, code, created_at) VALUES (?, ?, NOW())',
+      'INSERT INTO departments (name, code, created_at) VALUES (?, ?, NOW()) RETURNING id',
       [name.trim(), finalCode.trim()]
     );
 
     res.status(201).json({
       id: result.insertId,
       name: name.trim(),
-      code: code.trim().toUpperCase()
+      code: finalCode.trim().toUpperCase()
     });
   } catch (err) {
     if (err.code === 'ER_DUP_ENTRY') {

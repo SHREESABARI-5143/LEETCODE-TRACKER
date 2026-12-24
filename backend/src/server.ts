@@ -16,6 +16,11 @@ async function startServer() {
   try {
     // Execute idempotent PostgreSQL migrations on startup
     await pool.runMigrations();
+    const tenant=require('./platform/context');
+    const [campuses]=await pool.query('SELECT id FROM public.ct_colleges WHERE id>1 AND start_at IS NOT NULL');
+    for(const campus of campuses) await tenant.run(campus.id,()=>pool.runMigrations());
+    const notify=()=>require('./platform/billing').lifecycle().catch(()=>console.warn('Notification job failed'));
+    require('node-cron').schedule('* * * * *',notify); void notify();
     console.log('[Server] PostgreSQL database schema verified & ready.');
 
     const { INITIAL_ADMIN_EMAIL, INITIAL_ADMIN_PASSWORD } = process.env;

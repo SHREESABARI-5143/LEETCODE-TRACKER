@@ -146,10 +146,10 @@ export default function AdminDashboard() {
   };
 
   // --- Create User Handler ---
-  const handleCreateUser = async (e: React.FormEvent) => {
+  const handleCreateUser = async (e: React.FormEvent<HTMLFormElement>) => {
     e.preventDefault();
     try {
-      const generatedPassword = newUserEmail.split('@')[0];
+      const generatedPassword = String(new FormData(e.currentTarget as HTMLFormElement).get('accountPassword')||'');
       await usersApi.create({
         name: newUserName,
         email: newUserEmail,
@@ -157,7 +157,7 @@ export default function AdminDashboard() {
         role: newUserRole,
         department_id: newUserDept || null
       });
-      toast.success(`User account created! Initial password: ${generatedPassword}`);
+      toast.success('User account created.');
       setIsCreateModalOpen(false);
       setNewUserName('');
       setNewUserEmail('');
@@ -530,8 +530,8 @@ export default function AdminDashboard() {
               </div>
               <div>
                 <label className="text-xs font-semibold block mb-1 text-gray-700">Email Address</label>
-                <input type="email" value={newUserEmail} onChange={e => setNewUserEmail(e.target.value)} className="input w-full" placeholder="skumar@nandhaengg.org" required />
-                <p className="text-[10px] mt-1 text-gray-400">Default initial password will be automatically set to the email prefix.</p>
+                <input type="email" value={newUserEmail} onChange={e => setNewUserEmail(e.target.value)} className="input w-full" placeholder="name@institution.edu" required />
+                <label>Unique password<input type="password" name="accountPassword" autoComplete="new-password" minLength={14} placeholder="At least 14 characters" className="input w-full" required /></label>
               </div>
               <div>
                 <label className="text-xs font-semibold block mb-1 text-gray-700">Role</label>

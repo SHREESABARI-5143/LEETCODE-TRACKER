@@ -86,6 +86,18 @@ function processSqlAndParams(text: string, params?: any[]): { sql: string; query
 /**
  * Enhanced query method on pool supporting both array-style and standard postgres result returns
  */
+const tenant=require('../platform/context');
+async function scopedQuery(sql,params){
+  const client=await pool.connect();
+  try {
+    await client.query('BEGIN');
+    await client.query('SET LOCAL search_path TO '+tenant.schema(tenant.current()));
+    const result=await client.query(sql,params);
+    await client.query('COMMIT');
+    return result;
+  } catch(e){await client.query('ROLLBACK');throw e;}
+  finally{client.release();}
+}
 const originalQuery = pool.query.bind(pool);
 
 pool.query = async function (text: any, params?: any): Promise<any> {
@@ -98,7 +110,7 @@ pool.query = async function (text: any, params?: any): Promise<any> {
     queryParams = processed.queryParams;
   }
 
-  const result = await originalQuery(sql, queryParams);
+  const result = await (tenant.current()===1 ? originalQuery : scopedQuery)(sql, queryParams);
   // Return mysql2-style tuple array format [rows, fields] for code compatibility, while attaching pg result properties
   const rows: any = result.rows || [];
   rows.affectedRows = result.rowCount || 0;
@@ -113,6 +125,13 @@ pool.query = async function (text: any, params?: any): Promise<any> {
 pool.getConnection = async function (): Promise<any> {
   const client = await pool.connect();
 
+  const college=tenant.current();
+  let transaction=false;
+  async function begin(){
+    await client.query('BEGIN');
+    transaction=true;
+    await client.query('SET LOCAL search_path TO '+tenant.schema(college));
+  }
   const connWrapper = {
     query: async function (text: any, params?: any): Promise<any> {
       let sql = text;
@@ -122,7 +141,10 @@ pool.getConnection = async function (): Promise<any> {
         sql = processed.sql;
         queryParams = processed.queryParams;
       }
+      if (/^BEGIN$/i.test(sql)) return begin();
+      if (!transaction && college!==1) throw Error('College connection requires transaction');
       const result = await client.query(sql, queryParams);
+      if (/^(COMMIT|ROLLBACK)$/i.test(sql)) transaction=false;
       const rows: any = result.rows || [];
       rows.affectedRows = result.rowCount || 0;
       rows.insertId = result.rows && result.rows[0] && result.rows[0].id ? result.rows[0].id : null;
@@ -130,16 +152,16 @@ pool.getConnection = async function (): Promise<any> {
       return [rows, result.fields || []];
     },
     beginTransaction: async function () {
-      await client.query('BEGIN');
+      await begin();
     },
     commit: async function () {
-      await client.query('COMMIT');
+      await client.query('COMMIT'); transaction=false;
     },
     rollback: async function () {
-      await client.query('ROLLBACK');
+      await client.query('ROLLBACK'); transaction=false;
     },
     release: function () {
-      client.release();
+      client.release(transaction);
     }
   };
 
@@ -149,12 +171,13 @@ pool.getConnection = async function (): Promise<any> {
 /**
  * PostgreSQL Schema Migrations
  */
-async function runMigrations() {
+async function runMigrations(external=null) {
   console.log('[PostgreSQL] Checking schema & executing idempotent migrations...');
-  const conn = await pool.getConnection();
+  const conn = external || await pool.getConnection();
 
   try {
-    await conn.query('BEGIN');
+    if(!external) await conn.query('BEGIN');
+    if(tenant.current()===1) await conn.query(require('fs').readFileSync(require('path').join(__dirname,'../platform/schema.sql'),'utf8'));
 
     // 1. departments
     await conn.query(`
@@ -497,14 +520,15 @@ async function runMigrations() {
 
     await conn.query(`ALTER TABLE question_lists ADD COLUMN IF NOT EXISTS scheduled_end TIMESTAMPTZ, ADD COLUMN IF NOT EXISTS sync_after TIMESTAMPTZ, ADD COLUMN IF NOT EXISTS manual_questions BOOLEAN DEFAULT FALSE`);
     await require('../services/contestHistory').migrate(conn);
-    await conn.query('COMMIT');
+    await conn.query('ALTER TABLE students ADD COLUMN IF NOT EXISTS active boolean NOT NULL DEFAULT true; ALTER TABLE users ADD COLUMN IF NOT EXISTS student_id int UNIQUE REFERENCES students(id) ON DELETE CASCADE; ALTER TABLE users ADD COLUMN IF NOT EXISTS session_version int NOT NULL DEFAULT 1');
+    if(!external) await conn.query('COMMIT');
     console.log('[PostgreSQL] Schema verified & migrations completed successfully.');
   } catch (err) {
-    await conn.query('ROLLBACK');
+    if(!external) await conn.query('ROLLBACK');
     console.error('[PostgreSQL Migration Error]:', err);
     throw err;
   } finally {
-    conn.release();
+    if(!external) conn.release();
   }
 }
 

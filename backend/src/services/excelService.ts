@@ -229,7 +229,7 @@ function parseExcelFile(filePath, defaultYear = 1, defaultPlacementStatus = 'Pla
   };
 }
 
-function generateMultiSheetReportExcel({ overall, yearWise, departmentComparison, students, institutionName = process.env.INSTITUTION_NAME || 'Institution' }) {
+function generateMultiSheetReportExcel({ overall, yearWise, departmentComparison, students, institutionName = 'CodeTrack' }) {
   const wb = xlsx.utils.book_new();
 
   // Sheet 1: Overall Summary

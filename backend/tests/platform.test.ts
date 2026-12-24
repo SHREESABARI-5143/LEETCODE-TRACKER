@@ -1,0 +1,218 @@
+// Run only on a fresh local test database named ct_test_*
+const assert = require('node:assert/strict');
+const crypto = require('crypto');
+const url = new URL(process.env.DATABASE_URL);
+assert.equal(url.hostname, '127.0.0.1');
+assert.match(url.pathname, /^\/ct_test_\d+$/);
+assert.equal(process.env.NODE_ENV, 'test');
+Object.assign(process.env, {
+  RESEND_API_KEY: 'mock',
+  EMAIL_FROM: 'test@example.org',
+  RAZORPAY_KEY_ID: 'rzp_test_mock',
+  RAZORPAY_KEY_SECRET: 'mock',
+  RAZORPAY_WEBHOOK_SECRET: 'test-webhook',
+});
+const db = require('../src/config/db');
+const b = require('../src/platform/billing');
+const axios = require('axios');
+const letters = [];
+axios.post = async (url, p) => {
+  assert.equal(url, 'https://api.resend.com/emails');
+  letters.push(p);
+  return { data: {} };
+};
+const links = {},
+  payments = {};
+axios.create = () => ({
+  post: async (path, data) => {
+    const id = 'link' + data.reference_id;
+    links[id] = {
+      ...data,
+      id,
+      order_id: 'order' + id,
+      status: 'paid',
+      amount_paid: data.amount,
+      short_url: 'https://rzp.io/' + id,
+    };
+    return { data: links[id] };
+  },
+  get: async (path) => ({ data: payments[path.split('/').pop()] }),
+});
+const server = require('../src/app').listen(0, '127.0.0.1');
+async function request(path, data = null, token = '', status = 200, headers = {}) {
+  const r = await fetch('http://127.0.0.1:' + server.address().port + '/api/' + path, {
+    method: data ? 'POST' : 'GET',
+    body: data ? JSON.stringify(data) : undefined,
+    headers: { 'Content-Type': 'application/json', Authorization: 'Bearer ' + token, ...headers },
+  });
+  const body = await r.text();
+  assert.equal(r.status, status, path + ' ' + r.status + ' ' + (r.ok ? '' : body.slice(0, 150)));
+  return body.startsWith('{') || body.startsWith('[') ? JSON.parse(body) : body;
+}
+const api = (path, ...args) => request('platform/' + path, ...args);
+const pass = crypto.randomUUID();
+async function confirm(order, failed = false) {
+  const link = links[order.url.split('/').pop()];
+  const payment = {
+    id: 'pay' + link.id,
+    captured: true,
+    status: 'captured',
+    order_id: link.order_id,
+    amount: link.amount,
+    currency: 'INR',
+  };
+  payments[payment.id] = payment;
+  const body = {
+    event: 'payment_link.paid',
+    payload: { payment_link: { entity: link }, payment: { entity: payment } },
+  };
+  await api('webhook', body, '', 401);
+  if (failed) payments[payment.id] = { ...payment, status: 'failed' };
+  const sig = crypto.createHmac('sha256', 'test-webhook').update(JSON.stringify(body)).digest('hex');
+  await api('webhook', body, '', failed ? 400 : 200, { 'x-razorpay-signature': sig });
+}
+async function main() {
+  await db.runMigrations();
+  const creators = [];
+  for (let i = 1; i <= 3; i++) {
+    const email = 'test' + i + '@example.org';
+    await db.query('INSERT INTO ct_creators(slot,email,name,password_hash) VALUES(?,?,?,?)', [
+      i,
+      email,
+      'Creator',
+      await require('bcrypt').hash(pass, 5),
+    ]);
+    creators.push((await request('auth/login', { email, password: pass })).accessToken);
+  }
+  const accounts = [];
+  for (const name of ['North', 'South']) {
+    const email = name.toLowerCase() + '@example.edu';
+    const reg = {
+      name,
+      email,
+      phone: '9999999999',
+      address: 'Test road',
+      representative: name,
+      designation: 'Director',
+      estimate: 300,
+      plan: 'monthly',
+    };
+    const { code } = await api('register', reg);
+    await api('register', reg, '', 409);
+    const [[c]] = await db.query('SELECT * FROM ct_colleges WHERE code=?', [code]);
+    assert.equal(c.start_at, null);
+    const action = async (purpose) => {
+      const [[m]] = await db.query('SELECT id FROM ct_mail WHERE college_id=? AND purpose=?', [
+        c.id,
+        purpose,
+      ]);
+      return api('activate', { token: b.sign({ mid: m.id }), pass });
+    };
+    const o = await action('verify');
+    assert.ok(o.qr.startsWith('data:image/png'));
+    await confirm(o, true);
+    assert.equal(
+      (await db.query('SELECT start_at FROM ct_colleges WHERE code=?', [code]))[0][0].start_at,
+      null,
+    );
+    await confirm(o);
+    await confirm(o);
+    const [[ok]] = await db.query(
+      "SELECT c.start_at=o.confirmed_at AND c.expires_at=o.confirmed_at+interval '30 days' AS valid FROM ct_colleges c JOIN ct_orders o ON c.id=o.college_id WHERE c.id=?",
+      [c.id],
+    );
+    assert.ok(ok.valid);
+    await action('setup');
+    const login = () => request('auth/login', { email, password: pass, collegeCode: code });
+    const session = await login();
+    const token = session.accessToken;
+    await api('colleges', null, token, 403);
+    await api(
+      'roster',
+      { name, roll: '001', handle: 'test', year: 1, email: 'student@example.org', pass },
+      token,
+    );
+    const student = (
+      await request('auth/login', { email: 'student@example.org', password: pass, collegeCode: code })
+    ).accessToken;
+    await request('students', null, student, 403);
+    assert.equal((await api('student', null, student)).name, name);
+    await api('billing', null, student, 403);
+    const fresh = await request('auth/refresh', { refreshToken: session.refreshToken });
+    assert.equal(fresh.user.college.code, code);
+    accounts.push({ id: c.id, name, token, login, code });
+  }
+  for (const token of creators) assert.equal((await api('colleges', null, token)).rows.length, 3);
+  for (const a of accounts) {
+    const other = accounts.find((x) => x !== a);
+    const top = await api('top?college_id=' + other.id, null, a.token);
+    assert.deepEqual(
+      top.rows.map((x) => x.name),
+      [a.name],
+    );
+    assert.equal((await api('billing', null, a.token)).code, a.code);
+    assert.ok(
+      !JSON.stringify(await request('students?college_id=' + other.id, null, a.token)).includes(other.name),
+    );
+    const admin = (await api('colleges/' + a.id + '/open', {}, creators[1])).accessToken;
+    assert.equal((await api('roster', null, admin)).rows[0].name, a.name);
+  }
+  for (const school of accounts) {
+    const tenant = require('../src/platform/context');
+    await tenant.run(school.id, async () => {
+      await db.query("INSERT INTO departments(name,code) VALUES ('Computing','CS')");
+      await db.query(
+        "INSERT INTO students(name,roll_number,year_of_study,department_id,leetcode_username) SELECT ?::text||i,'r'||i,2,1,'u'||i FROM generate_series(1,105)i",
+        [school.name],
+      );
+      await db.query('INSERT INTO leetcode_stats(student_id,total_solved) SELECT id,id FROM students');
+    });
+  }
+  await Promise.all(
+    accounts.map(async (school) => {
+      const top = await api('top?year=2&dept=Computing', null, school.token);
+      assert.equal(top.rows.length, 100);
+      assert.ok(top.rows.every((r, i) => r.name.startsWith(school.name) && r.score === 106 - i));
+      await request(
+        'v1/users',
+        { role: 'SUPER_ADMIN', name: 'Unprivileged', password: pass, email: 'nobody@example.org' },
+        school.token,
+        400,
+      );
+      await request('v1/leaderboard', null, school.token);
+      await request('v1/reports/dashboard', null, school.token);
+      await request('v1/analytics/contests', null, school.token);
+      await request('v1/departments', null, school.token);
+    }),
+  );
+  const a = accounts[0];
+  await db.query("UPDATE ct_colleges SET expires_at=NOW()-interval '1 hour' WHERE id=?", [a.id]);
+  await api('top', null, a.token, 402);
+  await request('students', null, a.token, 402);
+  await b.lifecycle();
+  const renew = await api('renew', { plan: 'annual' }, a.token);
+  await confirm(renew);
+  await api('top', null, a.token);
+  await api('cancel', { reason: 'Requested' }, a.token);
+  await api('colleges/' + a.id + '/manage', { action: 'cancel', reason: 'Approved' }, creators[0]);
+  await api('top', null, a.token, 401);
+  await api('top', null, (await a.login()).accessToken, 402);
+  await api('top', null, accounts[1].token);
+  const manage = 'colleges/' + accounts[1].id + '/manage';
+  for (const action of ['suspend', 'activate', 'extend'])
+    await api(manage, { action, reason: 'Test', days: 2 }, creators[2]);
+  await api('top', null, accounts[1].token, 401);
+  await api('top', null, (await accounts[1].login()).accessToken);
+  await b.dispatch();
+  assert.ok(letters.some((m) => m.subject.startsWith('Welcome') && m.text.includes('/activate#')));
+  assert.ok(!letters.some((m) => m.text.includes(pass)));
+  console.log(
+    'PASS creators, two colleges, duplicate registration, signed payment, failed payment, replay, confirmation date, setup, student isolation, scoped API, refresh, expiry, renewal, cancellation and mocked email',
+  );
+}
+main()
+  .then(() => process.exit(0))
+  .catch((e) => {
+    console.error(e);
+    process.exit(1);
+  });

@@ -8,7 +8,7 @@ router.use(requireRole('ADMIN', 'HOD'));
 
 router.get('/', userController.listUsers);
 router.post('/', userController.createUser);
-router.put('/:id', userController.updateUser);
-router.delete('/:id', userController.deleteUser);
+router.put('/:id', requireRole('ADMIN'), userController.updateUser);
+router.delete('/:id', requireRole('ADMIN'), userController.deleteUser);
 
 module.exports = router;
