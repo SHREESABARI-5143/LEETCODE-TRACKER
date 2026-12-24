@@ -440,7 +440,14 @@ export default function AddContestModal({
                 ref={nameInputRef}
                 type="text"
                 value={contestName}
-                onChange={(e) => setContestName(e.target.value)}
+                onChange={(e) => {
+                  setContestName(e.target.value);
+                  const match = /^(weekly|biweekly)\s+contest\s+(\d+)$/i.exec(e.target.value.trim());
+                  if (match) {
+                    setContestType(match[1].toLowerCase() === 'weekly' ? 'weekly' : 'biweekly');
+                    setContestNumber(match[2]);
+                  }
+                }}
                 placeholder="e.g. Weekly Contest 519"
                 className="w-full px-3.5 py-2.5 rounded-xl bg-white border border-[#E5E7EB] text-[#1F2933] text-sm focus:outline-none focus:border-[#C58A22] focus:ring-2 focus:ring-[#C58A22]/30 transition-all placeholder:text-[#9CA3AF]"
                 required

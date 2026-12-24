@@ -30,6 +30,7 @@ export interface PastContestItem {
   status: 'upcoming' | 'active' | 'completed';
   questionsCount: number;
   totalStudents: number;
+  checkedCount: number;
   attended: number;
   notAttended: number;
   attendancePercentage: number;
@@ -85,7 +86,7 @@ export default function PastContestsAnalysis({
     e.stopPropagation();
     setDownloadingSlug(contestSlug);
     try {
-      const res = await fetch(`${API}/analytics/contests/${contestSlug}/export?year=${selectedYear}`, {
+      const res = await fetch(`${API}/analytics/contests/${contestSlug}/export?year=${selectedYear ?? 'all'}`, {
         headers: { Authorization: `Bearer ${token}` },
       });
       if (!res.ok) throw new Error('Export failed');
@@ -110,7 +111,7 @@ export default function PastContestsAnalysis({
     if (onSelectContest) {
       onSelectContest(contestSlug);
     } else {
-      navigate(`/hod/contests/${contestSlug}?year=${selectedYear}`);
+      navigate(`/hod/contests/${contestSlug}?year=${selectedYear ?? 'all'}`);
     }
   };
 
@@ -208,7 +209,10 @@ export default function PastContestsAnalysis({
                   </div>
                 </div>
 
-                {/* Metrics Row */}
+                {c.checkedCount < c.totalStudents && <p className="text-xs text-gray-600 mb-2" role="status">
+                  {c.checkedCount ? `Results available for ${c.checkedCount} of ${c.totalStudents} students` : 'Results unavailable for this contest'}
+                </p>}
+                {c.checkedCount !== 0 && (
                 <div className="grid grid-cols-3 gap-2 pt-2 border-t border-[#F3F4F6] text-center">
                   <div className="p-2 rounded-xl bg-[#FAFAFA]">
                     <div className="text-[10px] uppercase font-bold text-[#9CA3AF]">Attended</div>
@@ -220,7 +224,7 @@ export default function PastContestsAnalysis({
                   <div className="p-2 rounded-xl bg-[#FAFAFA]">
                     <div className="text-[10px] uppercase font-bold text-[#9CA3AF]">Attendance</div>
                     <div className="text-sm font-bold text-[#4F8A63] mt-0.5">
-                      {c.attendancePercentage}%
+                      {c.checkedCount < c.totalStudents ? Math.round(100*c.attended/c.checkedCount) + '% of known' : c.attendancePercentage + '%'}
                     </div>
                   </div>
 
@@ -232,7 +236,7 @@ export default function PastContestsAnalysis({
                   </div>
                 </div>
 
-                {/* Action Buttons */}
+                )}
                 <div className="flex items-center gap-2 pt-1">
                   <button
                     type="button"
@@ -248,7 +252,7 @@ export default function PastContestsAnalysis({
                   <button
                     type="button"
                     onClick={(e) => handleDownloadExcel(e, c.contestSlug)}
-                    disabled={downloadingSlug === c.contestSlug}
+                    disabled={c.checkedCount === 0 || downloadingSlug === c.contestSlug}
                     className="py-2 px-3 rounded-xl border border-[#E5E7EB] hover:bg-[#F3F4F6] text-[#1F2933] text-xs font-semibold transition-all flex items-center gap-1.5"
                     title="Download Excel Report"
                   >

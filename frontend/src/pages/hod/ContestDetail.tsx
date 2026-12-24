@@ -54,7 +54,7 @@ interface StudentItem {
   year: number;
   section: string;
   proctorName: string;
-  status: 'Attended' | 'Not Attended';
+  status: 'Attended' | 'Not Attended' | 'Unavailable';
   rank: number | null;
   contestRank?: number | null;
   contest_rank?: number | null;
@@ -89,6 +89,7 @@ interface ContestData {
     isManaged: boolean;
   };
   summary: {
+    checkedCount: number;
     totalStudents: number;
     attendedCount: number;
     notAttendedCount: number;
@@ -366,8 +367,13 @@ export default function ContestDetail() {
     }
   };
 
+  if (error) return <div role="alert">{error} <button onClick={() => navigate('/hod/contests?tab=past')}>Back to history</button></div>;
+  if (loading || !contest) return <p>Loading contest…</p>;
   return (
     <div className="space-y-6 animate-fade-in pb-12">
+      {summary && summary.checkedCount < summary.totalStudents && (
+        <p role="status">Results available for {summary.checkedCount} of {summary.totalStudents} students. Missing results are excluded from absences. Individual question details may be unavailable.</p>
+      )}
       {/* Inline Top-Order Edit Contest Form Section */}
       <AddContestModal
         isOpen={isEditModalOpen}
@@ -386,7 +392,7 @@ export default function ContestDetail() {
       {/* Centered Professional Contest Meta Header */}
       <div className="flex flex-col items-center text-center gap-4 bg-white p-6 rounded-2xl border border-[#E5E7EB] shadow-sm relative">
         <button
-          onClick={() => navigate('/hod/contests')}
+          onClick={() => navigate('/hod/contests?tab=past')}
           className="absolute top-6 left-6 p-2 rounded-xl bg-[#FAFAF9] border border-[#E5E7EB] text-[#6B7280] hover:text-[#1F2933] hover:border-amber-300 transition-colors shadow-sm"
           title="Back to Contests"
         >
@@ -434,7 +440,7 @@ export default function ContestDetail() {
             </div>
             <div className="flex items-center gap-1.5 bg-emerald-50 border border-emerald-100 px-3 py-1.5 rounded-lg text-emerald-800">
               <span className="font-bold">{summary.attendedCount}</span>
-              <span>Attended ({summary.attendancePercentage}%)</span>
+              <span>Attended ({summary.checkedCount === summary.totalStudents ? summary.attendancePercentage + "%" : "partial"})</span>
             </div>
             <div className="flex items-center gap-1.5 bg-rose-50 border border-rose-100 px-3 py-1.5 rounded-lg text-rose-800">
               <span className="font-bold">{summary.notAttendedCount}</span>
@@ -481,7 +487,7 @@ export default function ContestDetail() {
           </button>
           <button
             onClick={handleDownloadReport}
-            disabled={downloading}
+            disabled={downloading || summary?.checkedCount === 0}
             className="w-full sm:w-auto px-5 py-2.5 rounded-xl bg-amber-500 hover:bg-amber-400 text-black text-sm font-bold flex items-center justify-center gap-2 shadow-sm shadow-amber-500/20 transition-all whitespace-nowrap cursor-pointer"
           >
             {downloading ? (
@@ -835,7 +841,7 @@ export default function ContestDetail() {
                               : 'bg-gray-100 text-gray-600'
                           }`}
                         >
-                          {isAttended ? 'Attended' : 'Not Attended'}
+                          {st.status}
                         </span>
                       </td>
 
@@ -846,7 +852,7 @@ export default function ContestDetail() {
                       </td>
 
                       <td className="px-3.5 py-2.5 text-center font-bold text-[#1F2933]">
-                        {st.solvedCount} / {st.totalProblems}
+                        {st.status === 'Unavailable' ? '—' : st.solvedCount + ' / ' + st.totalProblems}
                       </td>
 
                       <td className="px-3.5 py-2.5 text-center font-bold text-[#C58A22]">
@@ -859,7 +865,7 @@ export default function ContestDetail() {
 
                       <td className="px-3.5 py-2.5 text-center">
                         <div className="flex items-center justify-center gap-1">
-                          {st.exactProblems?.map((prob) => (
+                          {st.exactProblems?.length === 0 && "—"}{st.exactProblems?.map((prob) => (
                             <span
                               key={prob.orderNum}
                               title={`${prob.title} (${prob.difficulty}): ${
@@ -889,6 +895,7 @@ export default function ContestDetail() {
       {/* Student Contest History Modal */}
       {selectedStudentId && (
         <StudentContestHistoryModal
+          contestSlug={contestSlug}
           studentId={selectedStudentId}
           onClose={() => setSelectedStudentId(null)}
         />

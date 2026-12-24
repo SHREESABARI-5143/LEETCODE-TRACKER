@@ -464,13 +464,13 @@ function evaluateStudentContestProblems({
   const num = contestNumber ? parseInt(contestNumber, 10) : (targetNumMatch ? parseInt(targetNumMatch[0], 10) : null);
   const typeNorm = (contestType || '').toString().toUpperCase().trim();
   const searchTitle = contestName ? contestName.toLowerCase().trim() : '';
-  const isBiweeklyTarget = typeNorm.includes('BIWEEKLY') || searchTitle.includes('biweekly');
+  const isBiweeklyTarget = searchTitle.startsWith('weekly ') ? false : typeNorm.includes('BIWEEKLY') || searchTitle.includes('biweekly');
 
   if (contestHistory && Array.isArray(contestHistory)) {
     matchedContestEntry = contestHistory.find((c: any) => {
       if (!c.contestName) return false;
       const cNameLower = c.contestName.toLowerCase().trim();
-      if (searchTitle && (cNameLower === searchTitle || cNameLower.includes(searchTitle) || searchTitle.includes(cNameLower))) return true;
+      if (searchTitle && cNameLower === searchTitle) return true;
       if (num) {
         const numMatch = cNameLower.match(/\d+/);
         const entryNum = numMatch ? parseInt(numMatch[0], 10) : null;
@@ -538,7 +538,19 @@ function evaluateStudentContestProblems({
   };
 }
 
+async function fetchRankingHistory(username) {
+  const response = await postGraphQL(`query history($username: String!) {
+    userContestRankingHistory(username: $username) {
+      attended problemsSolved ranking contest { title }
+    }
+  }`, {username}, 0);
+  const history = response.data?.data?.userContestRankingHistory;
+  if (!Array.isArray(history)) throw new Error('No ranking history');
+  return history;
+}
+
 module.exports = {
+  fetchRankingHistory,
   extractLeetcodeUsername,
   fetchUserLeetcodeStats,
   checkStudentSolvedProblems,

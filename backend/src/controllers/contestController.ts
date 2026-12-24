@@ -4,6 +4,32 @@ const leetcodeService = require('../services/leetcodeService');
 const baselineService = require('../services/baselineService');
 const rankingSnapshotService = require('../services/rankingSnapshotService');
 const xlsx = require('xlsx');
+const historyService = require('../services/contestHistory');
+
+// Keep missing results distinct from a checked account with zero solves.
+async function contestResults(whereSql,params) {
+  const [rows] = await pool.query(`
+    WITH scoped AS (SELECT s.id,lower(s.leetcode_username) AS handle FROM students s ${whereSql}),
+    answers AS (
+      SELECT i.question_list_id AS qid,a.student_id AS sid,
+        count(*) FILTER (WHERE a.solved)::int AS solves
+      FROM student_question_status a JOIN question_list_items i ON a.question_list_item_id=i.id
+      JOIN scoped s ON s.id=a.student_id GROUP BY 1,2
+    ), history AS (
+      SELECT h.* FROM contest_history_totals h JOIN scoped s ON s.id=h.student_id AND s.handle=h.username
+    )
+    SELECT coalesce(a.qid,h.question_list_id) AS qid,coalesce(a.sid,h.student_id) AS sid,
+      coalesce(h.solved_count,a.solves) AS solves,coalesce(h.attended,a.solves>0) AS attended,
+      h.contest_rank, h.source
+    FROM answers a FULL JOIN history h ON a.sid=h.student_id AND a.qid=h.question_list_id
+  `,params);
+  const byContest = new Map();
+  for (const row of rows) {
+    if (!byContest.has(row.qid)) byContest.set(row.qid,new Map());
+    byContest.get(row.qid).set(row.sid,row);
+  }
+  return byContest;
+}
 
 function slugify(text) {
   return (text || '')
@@ -194,7 +220,7 @@ async function createContest(req, res, next) {
     const {
       contestName,
       contestNumber,
-      contestType = 'weekly',
+      contestType: suppliedType = 'weekly',
       startTime,
       questions = []
     } = req.body;
@@ -203,9 +229,14 @@ async function createContest(req, res, next) {
       return res.status(400).json({ success: false, error: { message: 'Contest name is required.' } });
     }
 
-    const trimmedName = contestName.trim();
+    const parsed = historyService.identity(contestName);
+    const contestType = parsed?.type || suppliedType;
+    const trimmedName = parsed?.name || contestName.trim();
+    if (parsed && contestNumber && Number(contestNumber) !== parsed.number) {
+      return res.status(400).json({success:false,error:{message:'Contest name and number must match.'}});
+    }
     const contestSlug = slugify(trimmedName);
-    const num = contestNumber ? parseInt(contestNumber, 10) : null;
+    const num = parsed?.number ?? (contestNumber ? parseInt(contestNumber, 10) : null);
     const targetDeptId = req.scope?.isGlobal ? null : req.scope?.userDepartmentId || 1;
     const contestDate = startTime ? new Date(startTime) : new Date();
 
@@ -316,7 +347,7 @@ async function getContests(req, res, next) {
       `SELECT COUNT(s.id) AS total_students FROM students s ${whereSql}`,
       params
     );
-    const totalStudents = stCountRows[0]?.total_students || 0;
+    const totalStudents = Number(stCountRows[0]?.total_students || 0);
 
     const [contests] = await pool.query(
       `SELECT ql.id, ql.name, ql.contest_number, ql.contest_type, ql.created_at,
@@ -328,24 +359,16 @@ async function getContests(req, res, next) {
     );
 
     const contestList = [];
+    const results = await contestResults(whereSql,params);
 
     for (const c of contests) {
       const contestSlug = slugify(c.name);
 
-      // Count students who solved at least 1 problem in this contest
-      const [attendRows] = await pool.query(
-        `SELECT COUNT(DISTINCT sqs.student_id) AS attended_count,
-                COUNT(CASE WHEN sqs.solved = 1 THEN 1 END) AS total_solved
-         FROM student_question_status sqs
-         JOIN question_list_items qi ON sqs.question_list_item_id = qi.id
-         JOIN students s ON sqs.student_id = s.id
-         WHERE qi.question_list_id = ? AND sqs.solved = 1 ${whereSql ? 'AND ' + whereSql.replace('WHERE ', '') : ''}`,
-        [c.id, ...params]
-      );
-
-      const attended = attendRows[0]?.attended_count || 0;
-      const totalSolved = attendRows[0]?.total_solved || 0;
-      const notAttended = Math.max(0, totalStudents - attended);
+      const checked = Array.from((results.get(c.id) || new Map()).values());
+      const participants = checked.filter(r=>r.attended);
+      const attended = participants.length;
+      const totalSolved = participants.reduce((sum,r)=>sum+r.solves,0);
+      const notAttended = checked.length - attended;
       const attendancePercentage = totalStudents > 0 ? Math.round((attended / totalStudents) * 100) : 0;
       const averageSolved = attended > 0 ? parseFloat((totalSolved / attended).toFixed(1)) : 0;
 
@@ -361,6 +384,7 @@ async function getContests(req, res, next) {
         totalStudents,
         attended,
         notAttended,
+        checkedCount: checked.length,
         attendancePercentage,
         averageSolved,
         isManaged: true
@@ -484,6 +508,7 @@ async function getContestDetail(req, res, next) {
     );
 
     // Fetch all student question statuses for this contest
+    const verified = (await contestResults(whereSql,params)).get(contest.id) || new Map();
     const [statuses] = await pool.query(
       `SELECT sqs.student_id, sqs.question_list_item_id, sqs.solved, sqs.solved_at 
        FROM student_question_status sqs
@@ -511,6 +536,7 @@ async function getContestDetail(req, res, next) {
       }
     });
 
+    for (const [sid,row] of verified) if (row.contest_rank) rankMap.set(sid,row.contest_rank);
     // Build problem summaries with solve counts
     const problemSummaries = items.map((item, idx) => {
       let solvedCount = 0;
@@ -557,7 +583,10 @@ async function getContestDetail(req, res, next) {
         };
       });
 
-      const isAttended = solvedCount > 0;
+      const result = verified.get(st.id);
+      const totalsOnly = result && (result.solves !== solvedCount || !items.some(it=>statusMap.has(`${st.id}_${it.id}`)));
+      solvedCount = result?.solves ?? solvedCount;
+      const isAttended = result?.attended ?? false;
       if (isAttended) attendedCount++;
       totalContestSolved += solvedCount;
 
@@ -586,7 +615,7 @@ async function getContestDetail(req, res, next) {
         year: st.year_of_study,
         section,
         proctorName: st.year_of_study === 4 ? null : (st.proctor_name || 'Unassigned'),
-        status: isAttended ? 'Attended' : 'Not Attended',
+        status: !result ? 'Unavailable' : isAttended ? 'Attended' : 'Not Attended',
         rank: isAttended ? (cRank || null) : null,
         contestRank: isAttended ? cRank : null,
         contest_rank: isAttended ? cRank : null,
@@ -602,7 +631,7 @@ async function getContestDetail(req, res, next) {
         monthlySolved: st.monthly_solved || 0,
         totalSolved: st.total_solved || 0,
         solvedSlugs,
-        exactProblems
+        exactProblems: totalsOnly || !result ? [] : exactProblems
       };
     });
 
@@ -629,7 +658,7 @@ async function getContestDetail(req, res, next) {
     });
 
     const totalStudents = students.length;
-    const notAttendedCount = Math.max(0, totalStudents - attendedCount);
+    const notAttendedCount = verified.size - attendedCount;
     const attendancePercentage = totalStudents > 0 ? Math.round((attendedCount / totalStudents) * 100) : 0;
     const avgSolved = attendedCount > 0 ? parseFloat((totalContestSolved / attendedCount).toFixed(1)) : 0;
 
@@ -649,7 +678,7 @@ async function getContestDetail(req, res, next) {
       isManaged: true
     };
 
-    const attendeeRanks = Array.from(rankMap.values()).filter(r => typeof r === 'number' && r > 0);
+    const attendeeRanks = studentRows.map(s=>s.contestRank).filter(r => typeof r === 'number' && r > 0);
     const bestContestRank = attendeeRanks.length > 0 ? Math.min(...attendeeRanks) : null;
     const avgContestRank = attendeeRanks.length > 0 ? Math.round(attendeeRanks.reduce((a, b) => a + b, 0) / attendeeRanks.length) : null;
 
@@ -663,6 +692,7 @@ async function getContestDetail(req, res, next) {
           totalStudents,
           attendedCount,
           notAttendedCount,
+          checkedCount: verified.size,
           attendancePercentage,
           totalProblems: items.length,
           totalSolved: totalContestSolved,
@@ -1007,6 +1037,7 @@ async function exportContestReport(req, res, next) {
       params
     );
 
+    const verified = (await contestResults(whereSql,params)).get(contest.id) || new Map();
     const [statuses] = await pool.query(
       `SELECT sqs.student_id, sqs.question_list_item_id, sqs.solved FROM student_question_status sqs
        JOIN question_list_items qi ON sqs.question_list_item_id = qi.id
@@ -1098,9 +1129,13 @@ async function exportContestReport(req, res, next) {
         itemSolvedMap[`Q${qIdx + 1}: ${qTitle}`] = isSolved ? 1 : 0;
       });
 
-      if (solvedCount > 0) {
+      const result = verified.get(st.id);
+      const unknownItems = !result || result.solves !== solvedCount || !items.some(it=>statusMap.has(`${st.id}_${it.id}`));
+      if (unknownItems) for (const key of Object.keys(itemSolvedMap)) itemSolvedMap[key]='—';
+      solvedCount = result?.solves ?? solvedCount;
+      if (result?.attended) {
         totalAttendedCount++;
-      } else {
+      } else if (result) {
         totalNotAttendedCount++;
       }
 
@@ -1116,13 +1151,13 @@ async function exportContestReport(req, res, next) {
         rowObj['Proctor'] = st.year_of_study === 4 ? 'N/A' : (st.proctor_name || 'Unassigned');
       }
 
-      const cRank = exportRankMap.get(st.id);
-      rowObj['Contest Attended'] = solvedCount > 0 ? 'Yes' : 'No';
-      rowObj['Contest Rank'] = (solvedCount > 0 && cRank) ? Number(cRank) : '-';
-      rowObj['No of Problems Solved in Contest'] = Number(solvedCount);
-      rowObj['Contest Easy Solved'] = Number(contestEasySolved);
-      rowObj['Contest Medium Solved'] = Number(contestMediumSolved);
-      rowObj['Contest Hard Solved'] = Number(contestHardSolved);
+      const cRank = result?.contest_rank || exportRankMap.get(st.id);
+      rowObj['Contest Attended'] = !result ? 'Unavailable' : result.attended ? 'Yes' : 'No';
+      rowObj['Contest Rank'] = (result?.attended && cRank) ? Number(cRank) : '-';
+      rowObj['No of Problems Solved in Contest'] = result ? Number(solvedCount) : '—';
+      rowObj['Contest Easy Solved'] = unknownItems ? '—' : Number(contestEasySolved);
+      rowObj['Contest Medium Solved'] = unknownItems ? '—' : Number(contestMediumSolved);
+      rowObj['Contest Hard Solved'] = unknownItems ? '—' : Number(contestHardSolved);
 
       Object.assign(rowObj, itemSolvedMap);
 
@@ -1327,14 +1362,17 @@ async function getStudentContestHistory(req, res, next) {
     const realStudentId = st.id;
 
     // Fetch all contests
-    const [allContests] = await pool.query('SELECT * FROM question_lists ORDER BY id DESC');
+    const access = await req.scope.verifyStudentAccess(realStudentId, false);
+    if (!access.allowed) return res.status(access.status).json({success:false,message:access.reason});
+    const results = await contestResults('WHERE s.id = ?', [realStudentId]);
+    const [allContests] = await pool.query('SELECT * FROM question_lists ORDER BY created_at DESC,id DESC');
 
     // Find current contest (matching contestSlug or latest)
     let currentContestObj = null;
     if (contestSlug) {
       currentContestObj = allContests.find(c => slugify(c.name) === contestSlug || String(c.id) === String(contestSlug));
     }
-    if (!currentContestObj && allContests.length > 0) {
+    if (!contestSlug && allContests.length > 0) {
       currentContestObj = allContests[0];
     }
 
@@ -1381,6 +1419,8 @@ async function getStudentContestHistory(req, res, next) {
         };
       });
 
+      const record = results.get(currentContestObj.id)?.get(realStudentId);
+      solvedCount = record?.solves ?? solvedCount;
       const totalProblems = items.length;
       const solvePercentage = totalProblems > 0 ? Math.round((solvedCount / totalProblems) * 100) : 0;
 
@@ -1389,8 +1429,8 @@ async function getStudentContestHistory(req, res, next) {
         contestSlug: slugify(currentContestObj.name),
         contestType: currentContestObj.contest_type || 'weekly',
         contestDate: currentContestObj.created_at ? new Date(currentContestObj.created_at).toISOString() : new Date().toISOString(),
-        status: solvedCount > 0 ? 'Attended' : 'Not Attended',
-        rank: st.contest_global_rank ? Math.round(Number(st.contest_global_rank)) : null,
+        status: !record ? 'Unavailable' : record.attended ? 'Attended' : 'Not Attended',
+        rank: record?.contest_rank ?? null,
         problemsSolved: solvedCount,
         totalProblems,
         solvePercentage,
@@ -1399,7 +1439,7 @@ async function getStudentContestHistory(req, res, next) {
         hardCount,
         rankImprovementPct: null,
         solvedDelta: null,
-        exactProblems
+        exactProblems: record?.source || !record ? [] : exactProblems
       };
     }
 
@@ -1436,13 +1476,16 @@ async function getStudentContestHistory(req, res, next) {
         }
       });
 
+      const record = results.get(c.id)?.get(realStudentId);
+      if (!record) continue;
+      solvedCount = record.solves;
       history.push({
         contestName: c.name,
         contestSlug: slugify(c.name),
         contestType: c.contest_type || 'weekly',
         contestDate: c.created_at ? new Date(c.created_at).toISOString() : new Date().toISOString(),
-        status: solvedCount > 0 ? 'Attended' : 'Not Attended',
-        rank: st.contest_global_rank ? Math.round(Number(st.contest_global_rank)) : null,
+        status: !record ? 'Unavailable' : record.attended ? 'Attended' : 'Not Attended',
+        rank: record?.contest_rank ?? null,
         problemsSolved: solvedCount,
         totalProblems: cItems.length,
         easyCount,
@@ -1478,8 +1521,8 @@ async function getStudentContestHistory(req, res, next) {
       }
     }
 
-    if (currentContestData) {
-      const prevContest = history.find(h => h.contestSlug !== currentContestData.contestSlug);
+    if (currentContestData && currentContestData.status !== "Unavailable") {
+      const prevContest = history.find(h => h.contestDate < currentContestData.contestDate);
       if (prevContest) {
         currentContestData.solvedDelta = currentContestData.problemsSolved - prevContest.problemsSolved;
         const prevPct = (prevContest.problemsSolved / (prevContest.totalProblems || 1)) * 100;

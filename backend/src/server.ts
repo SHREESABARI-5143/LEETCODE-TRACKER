@@ -51,6 +51,9 @@ async function startServer() {
     const server = app.listen(PORT, '0.0.0.0', () => {
       console.log(`[Server] CodeTrack analytics backend running on Port ${PORT}`);
 
+      require('./services/contestHistory').recover().catch(err =>
+        console.warn('[Contest history]', err.message));
+
       // Initialize background cron jobs
       try {
         const { initCronScheduler } = require('./jobs/cronSync');

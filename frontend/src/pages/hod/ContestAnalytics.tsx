@@ -57,7 +57,7 @@ interface StudentRecord {
   year: number;
   section: string;
   proctorName: string;
-  status: 'Attended' | 'Not Attended';
+  status: 'Attended' | 'Not Attended' | 'Unavailable';
   rank: number | null;
   solvedCount: number;
   totalProblems: number;
@@ -116,7 +116,7 @@ export default function ContestAnalytics() {
   const navigate = useNavigate();
 
   // Tab: 'current' = active/latest contest view; 'past' = past contests grid
-  const [activeTab, setActiveTab] = useState<'current' | 'past'>('current');
+  const [activeTab, setActiveTab] = useState<'current' | 'past'>(new URLSearchParams(window.location.search).get('tab') === 'past' ? 'past' : 'current');
 
   const [selectedYear, setSelectedYear] = useState<number | 'all'>('all');
   // Separate year filter for past contests tab
@@ -443,7 +443,7 @@ export default function ContestAnalytics() {
           Current Contest
         </button>
         <button
-          onClick={() => setActiveTab('past')}
+          onClick={() => { setIsAddModalOpen(false); setSelectedStudentId(null); setActiveTab('past'); }}
           className={`px-5 py-2 rounded-lg text-xs font-bold transition-all flex items-center gap-2 ${
             activeTab === 'past'
               ? 'bg-white text-[#1F2933] shadow-sm border border-[#E5E7EB]'
@@ -466,11 +466,11 @@ export default function ContestAnalytics() {
       )}
 
       {/* ── CURRENT CONTEST TAB ────────────────────────────────── */}
-      {activeTab === 'current' && loading ? (
+      {activeTab !== 'current' ? null : loading ? (
         <div className="flex items-center justify-center py-24 text-[#9CA3AF] gap-2 bg-white rounded-2xl border border-[#E5E7EB]">
           <Loader2 size={24} className="animate-spin text-[#C58A22]" /> Loading real-time contest analytics...
         </div>
-      ) : activeTab === 'current' && error ? (
+      ) : error ? (
         <div className="p-5 rounded-2xl bg-[#FBF0F0] border border-[#FCA5A5] flex items-center justify-between text-[#D85C5C] text-sm">
           <div className="flex items-center gap-2.5">
             <AlertCircle size={20} />
@@ -486,7 +486,7 @@ export default function ContestAnalytics() {
             Retry
           </button>
         </div>
-      ) : activeTab === 'current' && !contest ? (
+      ) : !contest ? (
         <div className="rounded-2xl bg-white border border-[#E5E7EB] p-12 text-center space-y-4 shadow-sm">
           <div className="w-16 h-16 bg-amber-50 rounded-full flex items-center justify-center mx-auto text-[#C58A22]">
             <Trophy size={32} />
@@ -905,12 +905,12 @@ export default function ContestAnalytics() {
                                   : 'bg-gray-100 text-gray-600'
                               }`}
                             >
-                              {isAttended ? 'Attended' : 'Not Attended'}
+                              {st.status}
                             </span>
                           </td>
 
                           <td className="px-3.5 py-2.5 text-center font-bold text-[#1F2933]">
-                            {st.solvedCount} / {st.totalProblems}
+                            {st.status === 'Unavailable' ? '—' : st.solvedCount + ' / ' + st.totalProblems}
                           </td>
 
                           <td className="px-3.5 py-2.5 text-center">
@@ -947,6 +947,7 @@ export default function ContestAnalytics() {
       {/* Student Contest History Modal */}
       {selectedStudentId && (
         <StudentContestHistoryModal
+          contestSlug={contest?.contestSlug}
           studentId={selectedStudentId}
           onClose={() => setSelectedStudentId(null)}
         />

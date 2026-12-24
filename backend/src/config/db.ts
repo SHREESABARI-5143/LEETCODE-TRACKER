@@ -495,6 +495,7 @@ async function runMigrations() {
         EXECUTE FUNCTION codetrack_changed_handle();
     `);
 
+    await require('../services/contestHistory').migrate(conn);
     await conn.query('COMMIT');
     console.log('[PostgreSQL] Schema verified & migrations completed successfully.');
   } catch (err) {
