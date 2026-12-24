@@ -877,7 +877,7 @@ async function syncContestYear(req, res, next) {
       while (nextIdx < students.length) {
         const st = students[nextIdx++];
         try {
-          const statsResult = await leetcodeService.fetchUserLeetcodeStats(st.leetcode_username);
+          const statsResult = await leetcodeService.fetchUserLeetcodeStats(st.leetcode_username, true);
           if (statsResult.status === 'OK' && statsResult.data) {
             const d = statsResult.data;
             const existing = existingMap.get(st.id) || null;

@@ -91,7 +91,7 @@ async function getStudents(req, res, next) {
              d.name AS department_name, d.code AS department_code,
              p.full_name AS proctor_name, u.email AS proctor_email,
              ls.total_solved, ls.easy_solved, ls.medium_solved, ls.hard_solved,
-             ls.daily_start_total, ls.baseline_cycle, ls.daily_solved, ls.weekly_solved, ls.monthly_solved,
+             ls.baseline_updated_at, ls.daily_start_total, ls.baseline_cycle, ls.daily_solved, ls.weekly_solved, ls.monthly_solved,
              ls.ranking, ls.contest_rating, ls.contest_global_rank, ls.last_fetch_status, ls.last_fetch_error,
              COALESCE(lc_hist.id_change_count, 0) AS id_change_count,
              ${rangeSelectSql}
@@ -172,7 +172,7 @@ async function getStudents(req, res, next) {
             if (d >= todayStr) {
               tot = Number(s.total_solved || 0);
             } else if (d === yesterdayStr) {
-              tot = Number(s.daily_start_total || s.total_solved || 0);
+              tot = Number(s.daily_start_total ?? s.total_solved ?? 0);
             } else {
               const prevSnaps = snaps.filter(sn => sn.date <= d);
               if (prevSnaps.length > 0) {
@@ -244,7 +244,8 @@ async function getStudents(req, res, next) {
           mediumSolved: Number(s.medium_solved) || 0,
           hardSolved: Number(s.hard_solved) || 0,
           dailyStartTotal: Number(s.daily_start_total) || 0,
-          dailySolved: s.baseline_cycle === todayStr
+          baselineObservedAt: s.baseline_updated_at,
+          dailySolved: !s.baseline_cycle ? null : s.baseline_cycle === todayStr
             ? Math.max(0, (Number(s.total_solved) || 0) - (Number(s.daily_start_total) || 0))
             : 0,
           weeklySolved: Number(s.weekly_solved) || 0,
@@ -289,7 +290,7 @@ async function getStudentById(req, res, next) {
               d.name AS department_name, d.code AS department_code,
               p.full_name AS proctor_name, u.email AS proctor_email,
               ls.total_solved, ls.easy_solved, ls.medium_solved, ls.hard_solved,
-              ls.daily_start_total, ls.baseline_cycle, ls.daily_solved, ls.weekly_solved, ls.monthly_solved,
+              ls.baseline_updated_at, ls.daily_start_total, ls.baseline_cycle, ls.daily_solved, ls.weekly_solved, ls.monthly_solved,
               ls.ranking, ls.contest_rating, ls.contest_global_rank, ls.last_fetch_status, ls.last_fetch_error
        FROM students s
        LEFT JOIN departments d ON s.department_id = d.id
@@ -330,7 +331,8 @@ async function getStudentById(req, res, next) {
       mediumSolved: s.medium_solved || 0,
       hardSolved: s.hard_solved || 0,
       dailyStartTotal: Number(s.daily_start_total) || 0,
-      dailySolved: s.baseline_cycle === todayStr
+      baselineObservedAt: s.baseline_updated_at,
+      dailySolved: !s.baseline_cycle ? null : s.baseline_cycle === todayStr
         ? Math.max(0, (Number(s.total_solved) || 0) - (Number(s.daily_start_total) || 0))
         : 0,
       weeklySolved: Number(s.weekly_solved) || 0,
@@ -497,7 +499,7 @@ async function syncStudent(req, res, next) {
       return res.status(400).json({ error: 'Student does not have a valid LeetCode handle.' });
     }
 
-    const statsResult = await leetcodeService.fetchUserLeetcodeStats(username);
+    const statsResult = await leetcodeService.fetchUserLeetcodeStats(username, true);
 
     if (statsResult.status === 'OK' && statsResult.data) {
       const d = statsResult.data;

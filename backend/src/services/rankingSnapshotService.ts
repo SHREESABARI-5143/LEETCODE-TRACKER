@@ -4,51 +4,21 @@ const pool = require('../config/db');
  * Captures real snapshot of students' solved counts and ranking for today.
  * Triggered automatically after sync cycles.
  */
-async function captureDailySnapshot(departmentId = null) {
-  try {
-    let query = `
-      SELECT s.id AS student_id, ls.total_solved, ls.easy_solved, ls.medium_solved, ls.hard_solved, ls.ranking
-      FROM students s
-      JOIN leetcode_stats ls ON s.id = ls.student_id
-      WHERE ls.last_fetch_status = 'OK'
-    `;
-    const params = [];
-
-    if (departmentId) {
-      query += ' AND s.department_id = ?';
-      params.push(departmentId);
-    }
-
-    const [students] = await pool.query(query, params);
-
-    if (students.length === 0) {
-      return { captured: 0, message: 'No active synchronized students to snapshot.' };
-    }
-
-    const todayStr = new Date().toISOString().split('T')[0];
-    let insertedCount = 0;
-
-    for (const st of students) {
-      await pool.query(
-        `INSERT INTO ranking_snapshots 
-          (student_id, snapshot_date, ranking, total_solved, easy_solved, medium_solved, hard_solved, created_at)
-         VALUES (?, ?, ?, ?, ?, ?, ?, CURRENT_TIMESTAMP)
-         ON CONFLICT (student_id, snapshot_date) DO UPDATE SET
-          ranking = EXCLUDED.ranking,
-          total_solved = EXCLUDED.total_solved,
-          easy_solved = EXCLUDED.easy_solved,
-          medium_solved = EXCLUDED.medium_solved,
-          hard_solved = EXCLUDED.hard_solved`,
-        [st.student_id, todayStr, st.ranking, st.total_solved || 0, st.easy_solved || 0, st.medium_solved || 0, st.hard_solved || 0]
-      );
-      insertedCount++;
-    }
-
-    return { captured: insertedCount, date: todayStr };
-  } catch (err) {
-    console.error('[RankingSnapshotService] Error capturing snapshot:', err.message);
-    throw err;
-  }
+async function captureDailySnapshot(departmentId = null, closing = false) {
+  // Never label the previous cycle's closing totals as today's observations.
+  const date = new Date(Date.now() - (closing ? 86400000 : 0)).toISOString().slice(0, 10);
+  const [rows] = await pool.query(`
+    INSERT INTO ranking_snapshots
+      (student_id,snapshot_date,ranking,total_solved,easy_solved,medium_solved,hard_solved)
+    SELECT s.id, CAST(? AS DATE), ls.ranking, ls.total_solved, ls.easy_solved, ls.medium_solved, ls.hard_solved
+    FROM students s JOIN leetcode_stats ls ON s.id=ls.student_id
+    WHERE ls.last_fetch_status='OK' AND ls.baseline_cycle=?
+    AND (CAST(? AS INT) IS NULL OR s.department_id=?)
+    ON CONFLICT (student_id,snapshot_date) DO UPDATE SET
+      ranking=EXCLUDED.ranking,total_solved=EXCLUDED.total_solved,
+      easy_solved=EXCLUDED.easy_solved,medium_solved=EXCLUDED.medium_solved,
+      hard_solved=EXCLUDED.hard_solved`, [date,date,departmentId,departmentId]);
+  return { captured: rows.affectedRows, date };
 }
 
 /**

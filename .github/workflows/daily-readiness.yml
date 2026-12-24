@@ -1,0 +1,16 @@
+name: Check CodeTrack before the daily snapshot
+on:
+  schedule:
+    # 05:19 IST. Allow Render to start before the 05:25 IST collection.
+    - cron: '49 23 * * *'
+  workflow_dispatch:
+permissions: {}
+jobs:
+  check:
+    runs-on: ubuntu-latest
+    timeout-minutes: 4
+    steps:
+      - name: Verify the app can reach PostgreSQL before rollover
+        run: |
+          set -eo pipefail
+          curl --fail --silent --show-error --max-time 100 --retry 1 https://codetrackapp.onrender.com/healthz | jq -e '.ok == true'

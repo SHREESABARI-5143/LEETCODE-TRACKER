@@ -73,7 +73,7 @@ async function getLeaderboard(req, res, next) {
              s.leetcode_username, s.profile_link, s.sync_status,
              d.name AS department_name, d.code AS department_code,
              ls.total_solved, ls.easy_solved, ls.medium_solved, ls.hard_solved,
-             ls.daily_start_total, ls.daily_solved, ls.ranking, ls.contest_rating, ls.contest_global_rank,
+             ls.baseline_cycle, ls.daily_start_total, ls.daily_solved, ls.ranking, ls.contest_rating, ls.contest_global_rank,
              ${rangeSelectSql}
       FROM students s
       LEFT JOIN departments d ON s.department_id = d.id
@@ -106,7 +106,7 @@ async function getLeaderboard(req, res, next) {
         profileUrl: r.profile_link,
         departmentName: r.department_name,
         departmentCode: r.department_code,
-        dailySolved: r.daily_solved !== null && r.daily_solved !== undefined
+        dailySolved: r.baseline_cycle === new Date().toISOString().slice(0, 10)
           ? Math.max(0, (Number(r.total_solved) || 0) - (Number(r.daily_start_total) || 0))
           : 0,
         rangeSolved: r.range_solved !== null && r.range_solved !== undefined ? Number(r.range_solved) : 0,

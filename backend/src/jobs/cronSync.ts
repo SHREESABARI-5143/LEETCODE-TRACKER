@@ -57,21 +57,22 @@ function initCronScheduler() {
   const cronExpression = `0 */${hours} * * *`;
 
   console.log(`[Scheduler] Initializing periodic sync cron with schedule: "${cronExpression}"`);
-  cron.schedule(cronExpression, () => {
-    runScheduledSync();
-  });
+  cron.schedule(cronExpression, () => runScheduledSync(), { timezone: 'Asia/Kolkata' });
 
-  // Daily Rollover Cron Trigger at 05:31 AM IST (60-second settlement buffer after 00:00:00 UTC LeetCode day-flip)
-  console.log('[Scheduler] Initializing daily 05:31 AM IST rollover cron ("31 5 * * *")');
+  // Refresh before midnight UTC. On a cold start in this window, catch up once.
+  cron.schedule('25 5 * * *', () => runScheduledSync(), { timezone: 'Asia/Kolkata' });
+  const now = new Date();
+  if (now.getUTCHours() === 23 && now.getUTCMinutes() >= 55) void runScheduledSync();
+
   cron.schedule(
-    '31 5 * * *',
+    '30 5 * * *',
     async () => {
-      console.log('[Scheduler 05:31 AM IST] Triggering full daily rollover sequence...');
+      console.log('[Scheduler 05:30 AM IST] Triggering full daily rollover sequence...');
       try {
         await baselineService.executeFullRolloverSequence(false);
         await runScheduledSync();
       } catch (err) {
-        console.error('[Scheduler 05:31 AM IST] Rollover error:', err);
+        console.error('[Scheduler 05:30 AM IST] Rollover error:', err);
       }
     },
     {

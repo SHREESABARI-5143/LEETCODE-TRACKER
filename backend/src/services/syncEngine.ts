@@ -196,7 +196,7 @@ async function executeBatchSync(students, departmentId = null, onProgress = null
   let statsBuffer = [];
   let statusBuffer = [];
   let snapshotBuffer = [];
-  const todayStr = new Date().toISOString().split('T')[0];
+
 
   async function flushAllBuffers() {
     if (statsBuffer.length === 0 && statusBuffer.length === 0 && snapshotBuffer.length === 0) return;
@@ -223,7 +223,7 @@ async function executeBatchSync(students, departmentId = null, onProgress = null
       const username = student.leetcode_username;
 
       try {
-        const statsResult = await leetcodeService.fetchUserLeetcodeStats(username);
+        const statsResult = await leetcodeService.fetchUserLeetcodeStats(username, true);
 
         if (statsResult.status === 'OK' && statsResult.data) {
           const d = statsResult.data;
@@ -251,7 +251,7 @@ async function executeBatchSync(students, departmentId = null, onProgress = null
 
           snapshotBuffer.push({
             studentId: student.id,
-            snapshotDate: todayStr,
+            snapshotDate: baselineCycle,
             ranking: d.ranking,
             totalSolved: d.total_solved,
             easySolved: d.easy_solved,
@@ -307,7 +307,9 @@ async function executeBatchSync(students, departmentId = null, onProgress = null
   // Launch parallel concurrency workers
   const workerCount = Math.min(concurrency, total);
   const workers = Array.from({ length: workerCount }, () => worker());
-  await Promise.allSettled(workers);
+  const outcomes = await Promise.allSettled(workers);
+  const error = outcomes.find(r => r.status === "rejected");
+  if (error) throw error.reason;
 
   // Final flush for remaining buffered items
   await flushAllBuffers();

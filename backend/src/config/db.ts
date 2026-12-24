@@ -438,6 +438,63 @@ async function runMigrations() {
       CREATE INDEX IF NOT EXISTS idx_lc_hist_changed_at ON leetcode_id_history (changed_at DESC);
     `);
 
+    // One rule for bulk sync, single profiles, contest sync and scheduled rollover.
+    // PostgreSQL serializes updates per student, even across two Render processes.
+    await conn.query(`
+      ALTER TABLE leetcode_stats ADD COLUMN IF NOT EXISTS last_total_at TIMESTAMPTZ;
+      CREATE OR REPLACE FUNCTION codetrack_daily_count() RETURNS trigger
+      LANGUAGE plpgsql AS $$
+      BEGIN
+        IF TG_OP = 'INSERT' THEN
+          IF NEW.baseline_cycle IS NOT NULL AND NEW.last_fetch_status='OK' THEN
+            NEW.last_total_at := statement_timestamp();
+          END IF;
+          RETURN NEW;
+        END IF;
+        IF NEW.baseline_cycle IS NULL AND NEW.last_fetch_status='Pending' THEN
+          RETURN NEW;
+        END IF;
+        IF NEW.baseline_cycle < OLD.baseline_cycle THEN
+          RETURN NULL;
+        END IF;
+        IF NEW.last_fetch_status <> 'OK' THEN
+          OLD.last_fetch_status := NEW.last_fetch_status;
+          OLD.last_fetch_error := NEW.last_fetch_error;
+          RETURN OLD;
+        END IF;
+        NEW.last_total_at := statement_timestamp();
+        IF OLD.baseline_cycle IS NULL THEN
+          NEW.daily_start_total := NEW.total_solved;
+          NEW.baseline_updated_at := NEW.last_total_at;
+          NEW.daily_solved := NULL;
+          RETURN NEW;
+        ELSIF NEW.baseline_cycle = OLD.baseline_cycle THEN
+          NEW.daily_start_total := OLD.daily_start_total;
+          NEW.baseline_updated_at := OLD.baseline_updated_at;
+        ELSE
+          NEW.daily_start_total := OLD.total_solved;
+          NEW.baseline_updated_at := OLD.last_total_at;
+        END IF;
+        NEW.daily_solved := GREATEST(0, NEW.total_solved - NEW.daily_start_total);
+        RETURN NEW;
+      END $$;
+      CREATE OR REPLACE TRIGGER codetrack_total_write
+        BEFORE INSERT OR UPDATE OF total_solved ON leetcode_stats
+        FOR EACH ROW EXECUTE FUNCTION codetrack_daily_count();
+
+      CREATE OR REPLACE FUNCTION codetrack_changed_handle() RETURNS trigger
+      LANGUAGE plpgsql AS $$
+      BEGIN
+        UPDATE leetcode_stats SET baseline_cycle=NULL, daily_start_total=0,
+          baseline_updated_at=NULL, last_total_at=NULL, daily_solved=NULL,
+          last_fetch_status='Pending' WHERE student_id=NEW.id;
+        RETURN NEW;
+      END $$;
+      CREATE OR REPLACE TRIGGER codetrack_handle_write AFTER UPDATE OF leetcode_username ON students
+        FOR EACH ROW WHEN (lower(OLD.leetcode_username) IS DISTINCT FROM lower(NEW.leetcode_username))
+        EXECUTE FUNCTION codetrack_changed_handle();
+    `);
+
     await conn.query('COMMIT');
     console.log('[PostgreSQL] Schema verified & migrations completed successfully.');
   } catch (err) {

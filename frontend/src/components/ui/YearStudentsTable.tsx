@@ -31,6 +31,8 @@ export interface StudentRow {
   globalRank: number | null;
   contestRating: number;
   dailySolved: number | null;
+  dailyStartTotal: number;
+  baselineObservedAt: string | null;
   weeklySolved: number;
   monthlySolved: number;
   rangeSolved: number;
@@ -181,6 +183,8 @@ export default function YearStudentsTable({ year, showAllYears = false, departme
         hardSolved: s.hardSolved || 0,
         globalRank: (s.contestGlobalRank || s.ranking) ? Math.round(Number(s.contestGlobalRank || s.ranking)) : null,
         contestRating: Math.round(Number(s.contestRating) || 0),
+        dailyStartTotal: Number(s.dailyStartTotal ?? 0),
+        baselineObservedAt: s.baselineObservedAt ?? null,
         dailySolved: s.dailySolved != null ? Number(s.dailySolved) : null,
         weeklySolved: s.weeklySolved || 0,
         monthlySolved: s.monthlySolved || 0,
@@ -206,8 +210,18 @@ export default function YearStudentsTable({ year, showAllYears = false, departme
       loadData();
     };
 
+    // Reload the open table at the next 05:30 IST boundary.
+    let timer: number;
+    function scheduleRefresh() {
+      timer = window.setTimeout(() => {
+        loadData();
+        scheduleRefresh();
+      }, 86400000 - Date.now() % 86400000 + 2000);
+    }
+    scheduleRefresh();
     window.addEventListener('sync-completed', handleSyncComplete);
     return () => {
+      window.clearTimeout(timer);
       window.removeEventListener('sync-completed', handleSyncComplete);
     };
   }, [year, showAllYears, departmentId, token, startDate, endDate]);
@@ -936,7 +950,12 @@ export default function YearStudentsTable({ year, showAllYears = false, departme
                     )}
 
                     {/* Today */}
-                    <td className="py-2 px-2 text-right font-bold bg-[#FDF8EC]">
+                    <td className="py-2 px-2 text-right font-bold bg-[#FDF8EC]"
+                      title={`Latest total ${s.totalSolved} − starting total ${s.dailyStartTotal}. Starting reading: ${s.baselineObservedAt ? new Date(s.baselineObservedAt).toLocaleString('en-IN', { timeZone: 'Asia/Kolkata' }) + ' IST' : 'time unavailable'}`}>
+                    {s.dailySolved != null && (!s.baselineObservedAt ||
+                      Math.floor(Date.now()/86400000)*86400000 - Date.parse(s.baselineObservedAt) > 300000 ||
+                      Date.parse(s.baselineObservedAt) >= Math.floor(Date.now()/86400000)*86400000) &&
+                      <span className="text-amber-600 mr-1" title="Estimate. No fresh total recorded in the five minutes before 5:30 AM IST.">≈</span>}
                     {/* Today — three states: null=no baseline, 0=nothing new, >0=green delta */}
                     {s.dailySolved === null ? (
                       <span

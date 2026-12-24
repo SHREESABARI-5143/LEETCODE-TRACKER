@@ -1,0 +1,17 @@
+const assert = require('node:assert/strict');
+const {resolveDailyBaseline} = require('../src/services/baselineService');
+const {getCurrent530AmCycleKey} = require('../src/services/leetcodeService');
+const before = new Date('2026-01-01T05:29:59.999+05:30');
+const after = new Date('2026-01-01T05:30:00+05:30');
+assert.equal(getCurrent530AmCycleKey(before), '2025-12-31');
+assert.equal(getCurrent530AmCycleKey(after), '2026-01-01');
+const previous = {baseline_cycle:'2025-12-31', total_solved:525, daily_start_total:520};
+assert.equal(resolveDailyBaseline(525, previous, before).dailySolved, 5);
+assert.equal(resolveDailyBaseline(527, previous, after).dailySolved, 2);
+const today = {baseline_cycle:'2026-01-01', total_solved:527, daily_start_total:525};
+assert.equal(resolveDailyBaseline(530, today, after).dailySolved, 5);
+assert.equal(resolveDailyBaseline(520, today, after).dailySolved, 0);
+assert.equal(resolveDailyBaseline(525, null, after).dailySolved, null);
+assert.equal(resolveDailyBaseline(2, {...today, daily_start_total:0}, after).dailySolved, 2);
+assert.equal(resolveDailyBaseline(1, {...previous,total_solved:0}, after).dailySolved, 1);
+console.log('Daily cycle tests passed');

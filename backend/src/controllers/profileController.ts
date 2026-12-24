@@ -19,7 +19,7 @@ async function getStudentProfile(req, res, next) {
               d.name AS department_name, d.code AS department_code,
               u.name AS proctor_name, u.email AS proctor_email,
               ls.total_solved, ls.easy_solved, ls.medium_solved, ls.hard_solved,
-              ls.daily_start_total, ls.daily_solved, ls.weekly_solved, ls.monthly_solved,
+              ls.baseline_cycle, ls.daily_start_total, ls.daily_solved, ls.weekly_solved, ls.monthly_solved,
               ls.ranking, ls.contest_rating, ls.contest_global_rank, ls.last_fetch_status, ls.last_fetch_error
        FROM students s
        LEFT JOIN departments d ON s.department_id = d.id
@@ -35,13 +35,12 @@ async function getStudentProfile(req, res, next) {
     // If stats are empty or never synced and username exists, auto-sync on profile open
     let richStats = null;
     if (s.leetcode_username && !s.leetcode_username.startsWith('NIL_')) {
-      const liveRes = await leetcodeService.fetchUserLeetcodeStats(s.leetcode_username);
+      const liveRes = await leetcodeService.fetchUserLeetcodeStats(s.leetcode_username, true);
       if (liveRes.status === 'OK' && liveRes.data) {
         richStats = liveRes.data;
-        // If DB doesn't have it yet, update DB
-        if (!s.total_solved || s.total_solved === 0) {
+        if (!s.baseline_cycle || Number(s.total_solved) !== richStats.total_solved) {
           const currentCycle = leetcodeService.getCurrent530AmCycleKey();
-          await pool.query(
+          const [saved] = await pool.query(
             `INSERT INTO leetcode_stats 
               (student_id, easy_solved, medium_solved, hard_solved, total_solved, daily_start_total, baseline_cycle, baseline_updated_at, daily_solved, weekly_solved, monthly_solved, ranking, contest_rating, contest_global_rank, last_fetch_status, updated_at)
              VALUES (?, ?, ?, ?, ?, ?, ?, NOW(), 0, ?, ?, ?, ?, ?, 'OK', NOW())
@@ -59,7 +58,7 @@ async function getStudentProfile(req, res, next) {
               contest_rating = EXCLUDED.contest_rating,
               contest_global_rank = EXCLUDED.contest_global_rank,
               last_fetch_status = 'OK',
-              updated_at = CURRENT_TIMESTAMP`,
+              updated_at = CURRENT_TIMESTAMP RETURNING daily_start_total, daily_solved, baseline_cycle`,
             [s.id, richStats.easy_solved, richStats.medium_solved, richStats.hard_solved, richStats.total_solved, richStats.total_solved, currentCycle, richStats.weekly_solved || 0, richStats.monthly_solved || 0, richStats.ranking, richStats.contest_rating, richStats.contest_global_rank]
           );
           await pool.query("UPDATE students SET sync_status = 'Success', last_synced_at = NOW() WHERE id = ?", [s.id]);
@@ -67,8 +66,7 @@ async function getStudentProfile(req, res, next) {
           s.easy_solved = richStats.easy_solved;
           s.medium_solved = richStats.medium_solved;
           s.hard_solved = richStats.hard_solved;
-          s.daily_start_total = richStats.total_solved;
-          s.daily_solved = 0;
+          Object.assign(s, saved[0]);
           s.weekly_solved = richStats.weekly_solved || 0;
           s.monthly_solved = richStats.monthly_solved || 0;
           s.ranking = richStats.ranking;
@@ -141,7 +139,7 @@ async function getStudentProfile(req, res, next) {
         mediumSolved: Number(s.medium_solved) || 0,
         hardSolved: Number(s.hard_solved) || 0,
         dailyStartTotal: Number(s.daily_start_total) || 0,
-        dailySolved: s.daily_solved === null
+        dailySolved: s.baseline_cycle !== leetcodeService.getCurrent530AmCycleKey() ? 0 : s.daily_solved === null
           ? null
           : Math.max(0, (Number(s.total_solved) || 0) - (Number(s.daily_start_total) || 0)),
         weeklySolved: Number(s.weekly_solved) || 0,

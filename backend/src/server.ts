@@ -35,7 +35,7 @@ async function startServer() {
       const leetcodeService = require('./services/leetcodeService');
       const currentCycle = leetcodeService.getCurrent530AmCycleKey();
       const [staleRows] = await pool.query(
-        `SELECT COUNT(*) AS count FROM leetcode_stats WHERE baseline_cycle != ? OR baseline_cycle IS NULL`,
+        `SELECT COUNT(*) AS count FROM leetcode_stats WHERE baseline_cycle < ?`,
         [currentCycle]
       );
       if (Number(staleRows[0]?.count) > 0) {

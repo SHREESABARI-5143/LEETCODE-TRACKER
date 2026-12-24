@@ -28,7 +28,6 @@ export default function LoginPage() {
 
   const instName = institution?.name || 'Nandha Engineering College';
   const instCode = institution?.code || 'NEC';
-  const deptCode = institution?.defaultDepartmentCode || 'DEPT';
 
   return (
     <div className="min-h-screen flex" style={{ background: '#F4F6F5' }}>
@@ -40,7 +39,7 @@ export default function LoginPage() {
           </div>
           <div>
             <div className="font-semibold text-lg tracking-tight" style={{ color: '#1F2933' }}>CodeTrack</div>
-            <div className="text-xs" style={{ color: '#6B7280' }}>{instCode} · {deptCode} Department</div>
+            <div className="text-xs" style={{ color: '#6B7280' }}>{instCode}</div>
           </div>
         </div>
 
@@ -145,7 +144,7 @@ export default function LoginPage() {
           </form>
 
           <p className="text-xs text-center mt-8" style={{ color: '#9CA3AF' }}>
-            {instName} · {deptCode} Department
+            {instName}
           </p>
         </div>
       </div>

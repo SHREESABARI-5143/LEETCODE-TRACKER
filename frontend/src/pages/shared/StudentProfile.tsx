@@ -53,7 +53,7 @@ interface StudentDetails {
     email: string;
     designation: string;
   };
-  dailySolved?: number;
+  dailySolved?: number | null;
   dailyStartTotal?: number;
   weeklySolved?: number;
   monthlySolved?: number;
@@ -181,7 +181,7 @@ export default function StudentProfile() {
           email: st.proctorEmail || '',
           designation: 'Faculty Proctor'
         } : undefined,
-        dailySolved: Number(st.dailySolved) || 0,
+        dailySolved: st.dailySolved == null ? null : Number(st.dailySolved),
         dailyStartTotal: Number(st.dailyStartTotal !== undefined ? st.dailyStartTotal : (st.totalSolved - (st.dailySolved || 0))),
         weeklySolved: Number(st.weeklySolved) || 0,
         monthlySolved: Number(st.monthlySolved) || 0,

@@ -28,39 +28,9 @@ const leetcodeAxios = axios.create({
 const LEETCODE_CACHE = new Map();
 const CACHE_TTL_MS = 5 * 60 * 1000; // 5 minutes TTL
 
-/**
- * Returns the cycle-key 'YYYY-MM-DD' for the current 5:30 AM IST → next 5:30 AM IST window.
- * 5:30 AM IST = 00:00 UTC.
- *
- * IMPORTANT: we must use the IST date, NOT the UTC date.
- * Between 00:00–05:29 UTC (i.e. 5:30–10:59 AM IST) the UTC calendar date is
- * already the *next* day, which would produce the wrong cycle key and cause
- * resolveDailyBaseline to treat every valid baseline as stale (old cycle).
- */
+// UTC midnight is 05:30 in India throughout the year.
 function getCurrent530AmCycleKey(date = new Date()) {
-  // IST = UTC + 5:30 = UTC + 330 minutes
-  const istOffsetMs = 5.5 * 60 * 60 * 1000;
-  const istNow = new Date(date.getTime() + istOffsetMs);
-
-  // If IST time is before 5:30 AM IST (i.e. before 00:00 UTC of the same UTC date),
-  // the cycle belongs to the *previous* IST calendar day.
-  const istHour = istNow.getUTCHours();
-  const istMin  = istNow.getUTCMinutes();
-  const beforeReset = istHour < 5 || (istHour === 5 && istMin < 30);
-
-  if (beforeReset) {
-    // Back up by one IST day
-    const prev = new Date(istNow.getTime() - 24 * 60 * 60 * 1000);
-    const y = prev.getUTCFullYear();
-    const m = String(prev.getUTCMonth() + 1).padStart(2, '0');
-    const d = String(prev.getUTCDate()).padStart(2, '0');
-    return `${y}-${m}-${d}`;
-  }
-
-  const y = istNow.getUTCFullYear();
-  const m = String(istNow.getUTCMonth() + 1).padStart(2, '0');
-  const d = String(istNow.getUTCDate()).padStart(2, '0');
-  return `${y}-${m}-${d}`;
+  return date.toISOString().slice(0, 10);
 }
 
 /**
@@ -151,7 +121,7 @@ function extractLeetcodeUsername(raw: any) {
 /**
  * Fetch student LeetCode statistics from public GraphQL endpoint.
  */
-async function fetchUserLeetcodeStats(username) {
+async function fetchUserLeetcodeStats(username, fresh = false) {
   const cleanUsername = extractLeetcodeUsername(username);
   if (!cleanUsername) {
     return {
@@ -163,7 +133,7 @@ async function fetchUserLeetcodeStats(username) {
 
   // Check cache first (5-minute TTL)
   const cached = LEETCODE_CACHE.get(cleanUsername.toLowerCase());
-  if (cached && (Date.now() - cached.timestamp < CACHE_TTL_MS)) {
+  if (!fresh && cached && getCurrent530AmCycleKey(new Date(cached.timestamp)) === getCurrent530AmCycleKey() && (Date.now() - cached.timestamp < CACHE_TTL_MS)) {
     return cached.result;
   }
 
@@ -246,6 +216,9 @@ async function fetchUserLeetcodeStats(username) {
     }
 
     const acStats = matchedUser.submitStats?.acSubmissionNum || [];
+    if (!acStats.some(s => s.difficulty === 'All' && Number.isInteger(s.count) && s.count >= 0)) {
+      return { status: 'ParseError', error: 'Missing solved total', data: null };
+    }
     const totalStats = matchedUser.submitStats?.totalSubmissionNum || [];
 
     let easy = 0;
