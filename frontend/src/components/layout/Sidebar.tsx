@@ -1,7 +1,7 @@
 import React from 'react';
 import { NavLink, useNavigate } from 'react-router-dom';
 import {
-  Code2, LayoutDashboard, Users, Trophy, TrendingUp, FileText,
+  LayoutDashboard, Users, Trophy, TrendingUp, FileText,
   BarChart3, LogOut, ChevronLeft, ChevronRight,
   Star, AlertTriangle, Upload, ShieldCheck, BookOpen
 } from 'lucide-react';
@@ -70,10 +70,7 @@ export default function Sidebar() {
     >
       {/* Logo */}
       <div className="flex items-center gap-3 px-4 py-5" style={{ borderBottom: '1px solid #E5E7EB', minHeight: 64 }}>
-        <div className="w-9 h-9 rounded-xl flex items-center justify-center flex-shrink-0"
-          style={{ background: '#F5F1E8', border: '1px solid rgba(197, 138, 34, 0.2)' }}>
-          <Code2 size={20} color="#C58A22" />
-        </div>
+        <img src="/compass.svg" alt="" className="w-9 h-9 shrink-0" />
         {!sidebarCollapsed && (
           <div className="animate-fade-in">
             <div className="font-semibold text-sm leading-tight" style={{ color: '#1F2933' }}>CodeTrack</div>

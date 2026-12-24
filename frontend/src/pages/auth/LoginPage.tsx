@@ -1,6 +1,6 @@
 import React, { useState, useEffect } from 'react';
 import { useNavigate } from 'react-router-dom';
-import { Eye, EyeOff, Code2, Lock, Mail, AlertCircle, ChevronRight } from 'lucide-react';
+import { Eye, EyeOff, Lock, Mail, AlertCircle, ChevronRight } from 'lucide-react';
 import { useAuthStore } from '../../store/authStore';
 
 export default function LoginPage() {
@@ -34,9 +34,7 @@ export default function LoginPage() {
       {/* Left panel */}
       <div className="hidden lg:flex flex-col justify-between w-[480px] p-12" style={{ background: '#FFFFFF', borderRight: '1px solid #E5E7EB' }}>
         <div className="flex items-center gap-3">
-          <div className="w-10 h-10 rounded-xl flex items-center justify-center" style={{ background: '#F5F1E8', border: '1px solid rgba(197, 138, 34, 0.2)' }}>
-            <Code2 size={22} color="#C58A22" />
-          </div>
+          <img src="/compass.svg" alt="" className="w-10 h-10 shrink-0" />
           <div>
             <div className="font-semibold text-lg tracking-tight" style={{ color: '#1F2933' }}>CodeTrack</div>
             <div className="text-xs" style={{ color: '#6B7280' }}>{instCode}</div>
@@ -76,9 +74,7 @@ export default function LoginPage() {
         <div className="w-full max-w-[420px] animate-fade-in p-8 card" style={{ background: '#FFFFFF' }}>
           {/* Mobile logo */}
           <div className="lg:hidden flex items-center gap-2 mb-8">
-            <div className="w-8 h-8 rounded-lg flex items-center justify-center" style={{ background: '#F5F1E8' }}>
-              <Code2 size={18} color="#C58A22" />
-            </div>
+            <img src="/compass.svg" alt="" className="w-8 h-8 shrink-0" />
             <span className="font-bold" style={{ color: '#1F2933' }}>CodeTrack</span>
           </div>
 
