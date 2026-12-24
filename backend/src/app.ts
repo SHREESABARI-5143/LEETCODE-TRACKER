@@ -17,11 +17,14 @@ const configRouter = require('./routes/config');
 
 const app = express();
 
-app.use(helmet({ contentSecurityPolicy: false }));
-app.use(cors({ origin: true, credentials: true }));
+app.use(helmet({contentSecurityPolicy: {directives: {
+  fontSrc: ["'self'", 'data:', 'https://fonts.gstatic.com'],
+  imgSrc: ["'self'", 'data:', 'blob:', 'https:']
+}}}));
+if (process.env.CORS_ORIGIN) app.use(cors({ origin: process.env.CORS_ORIGIN }));
 app.use(express.json({ limit: '10mb' }));
 app.use(express.urlencoded({ extended: true }));
-app.use(morgan('dev'));
+if (process.env.NODE_ENV !== 'production') app.use(morgan('dev'));
 
 // Mount routes under both /api and /api/v1 prefixes for complete compatibility
 ['/api', '/api/v1'].forEach((prefix) => {
@@ -39,15 +42,17 @@ app.use(morgan('dev'));
   app.use(`${prefix}/config`, configRouter);
 });
 
-// Health check endpoint
-app.get('/', (req, res) => {
-  res.json({ status: 'CodeTrack analytics server online', version: '1.0.0' });
+app.get('/healthz', async (req, res) => {
+  try {
+    await require('./config/db').query('SELECT 1');
+    res.json({ok:true});
+  } catch { res.sendStatus(503); }
 });
-
-// Global error handler
+app.use('/api', (req,res) => res.sendStatus(404));
+const web = require('path').resolve(__dirname, '../../frontend/dist');
+app.use(express.static(web));
+app.get('*', (req,res) => res.sendFile(web + '/index.html'));
 app.use((err, req, res, next) => {
-  console.error('[Unhandled Server Error]:', err);
-  res.status(err.status || 500).json({ error: err.message || 'Internal Server Error' });
+  res.status(err.status || 500).json({ error: 'Request failed' });
 });
-
 module.exports = app;

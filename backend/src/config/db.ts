@@ -8,7 +8,7 @@ const connectionString = rawDbUrl.includes('localhost') ? rawDbUrl.replace('loca
 
 const pool = new Pool({
   connectionString,
-  max: 50,
+  max: 5,
   idleTimeoutMillis: 30000,
   connectionTimeoutMillis: 20000,
 });
@@ -228,6 +228,7 @@ async function runMigrations() {
         created_at TIMESTAMPTZ DEFAULT CURRENT_TIMESTAMP
       );
       ALTER TABLE students ADD COLUMN IF NOT EXISTS section VARCHAR(20) NOT NULL DEFAULT 'A';
+      ALTER TABLE students ADD COLUMN IF NOT EXISTS profile_link TEXT;
       CREATE INDEX IF NOT EXISTS idx_year_of_study ON students (year_of_study);
       CREATE INDEX IF NOT EXISTS idx_roll_number ON students (roll_number);
       CREATE INDEX IF NOT EXISTS idx_leetcode_username ON students (leetcode_username);

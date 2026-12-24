@@ -1,6 +1,12 @@
 const dotenv = require('dotenv');
 dotenv.config();
 
+if (process.env.NODE_ENV === 'production') {
+  const {DATABASE_URL, JWT_SECRET, JWT_REFRESH_SECRET} = process.env;
+  if (!DATABASE_URL || !JWT_SECRET || !JWT_REFRESH_SECRET ||
+      JWT_SECRET.length < 32 || JWT_REFRESH_SECRET.length < 32 || JWT_SECRET === JWT_REFRESH_SECRET)
+    throw new Error('Set DATABASE_URL and two distinct random JWT secrets of at least 32 characters');
+}
 const app = require('./app');
 const pool = require('./config/db');
 
@@ -11,6 +17,17 @@ async function startServer() {
     // Execute idempotent PostgreSQL migrations on startup
     await pool.runMigrations();
     console.log('[Server] PostgreSQL database schema verified & ready.');
+
+    const { INITIAL_ADMIN_EMAIL, INITIAL_ADMIN_PASSWORD } = process.env;
+    if (INITIAL_ADMIN_EMAIL && INITIAL_ADMIN_PASSWORD) {
+      const [existing] = await pool.query('SELECT id FROM users LIMIT 1');
+      if (!existing.length) {
+        if (INITIAL_ADMIN_PASSWORD.length < 16) throw new Error('Use a longer admin password');
+        const hash = await require('bcrypt').hash(INITIAL_ADMIN_PASSWORD, 12);
+        await pool.query("INSERT INTO users(name,email,password_hash,role) VALUES ('Administrator',?,?,'ADMIN')",
+          [INITIAL_ADMIN_EMAIL.trim().toLowerCase(), hash]);
+      }
+    }
 
     // Ensure daily cycle baselines and rolling stats are up to date with active 5:30 AM IST cycle
     try {
