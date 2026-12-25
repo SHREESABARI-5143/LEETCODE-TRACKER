@@ -160,6 +160,17 @@ async function main() {
       },
       token,
     );
+    const faculty = {
+      name: 'Department Tutor',
+      email: 'tutor@example.org',
+      role: 'PROCTOR',
+      password: pass,
+      department_id: 999,
+    };
+    await request('v1/users', { ...faculty, role: 'HOD' }, hod, 400);
+    const created = await request('v1/users', faculty, hod, 201);
+    assert.equal(created.user.departmentId, 1);
+    await staff(faculty.email);
     await request('upload/commit', { targetDeptId: 2, mapped: [] }, hod, 403);
     await request('upload/commit', { mapped: [] }, token, 403);
     await api('office', { action: 'terminate', email, reason: 'self' }, token, 403);

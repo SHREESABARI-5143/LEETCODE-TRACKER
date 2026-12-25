@@ -113,7 +113,7 @@ export default function ProctorPerformance() {
     
     setCreating(true);
     try {
-      const generatedPassword = newProctorEmail.split('@')[0];
+      const password = new FormData(e.currentTarget as HTMLFormElement).get('password');
       const res = await fetch(`${API}/users`, {
         method: 'POST',
         headers: { 
@@ -123,7 +123,7 @@ export default function ProctorPerformance() {
         body: JSON.stringify({
           name: newProctorName,
           email: newProctorEmail,
-          password: generatedPassword,
+          password,
           role: 'PROCTOR',
           department_id: user?.departmentId
         })
@@ -135,7 +135,7 @@ export default function ProctorPerformance() {
       setIsAddModalOpen(false);
       setNewProctorName('');
       setNewProctorEmail('');
-      alert('Proctor created successfully! Password is: ' + generatedPassword);
+      alert('Proctor account created for your department.');
       fetchProctors();
     } catch (err: any) {
       alert(err.message);
@@ -707,7 +707,7 @@ export default function ProctorPerformance() {
 
       {/* Add Proctor Modal */}
       {isAddModalOpen && (
-        <div className="fixed inset-0 bg-black/20 flex items-start justify-center z-50 p-4 pt-32">
+        <div className="fixed inset-0 bg-black/20 overflow-y-auto flex items-start justify-center z-50 p-4 pt-32">
           <div className="bg-white rounded-xl max-w-md w-full p-6 shadow-2xl border border-[#E5E7EB] animate-fade-in">
             <h3 className="text-lg font-bold mb-4" style={{ color: '#1F2933' }}>Create New Proctor</h3>
             <form onSubmit={handleCreateProctor} className="space-y-3">
@@ -718,7 +718,11 @@ export default function ProctorPerformance() {
               <div>
                 <label className="text-xs font-semibold block mb-1" style={{ color: '#374151' }}>Email Address</label>
                 <input type="email" value={newProctorEmail} onChange={e => setNewProctorEmail(e.target.value)} className="input w-full" required />
-                <p className="text-[10px] mt-1 text-gray-500">Password will be automatically set to the email prefix.</p>
+              </div>
+              <div>
+                <label htmlFor="proctor-pass" className="text-xs font-semibold block mb-1 text-gray-700">Password</label>
+                <input id="proctor-pass" name="password" type="password" minLength={14} maxLength={72} autoComplete="new-password" className="input w-full" required />
+                <p className="text-xs mt-1 text-gray-500">Use at least 14 characters. Do not use the email prefix.</p>
               </div>
               <div className="flex justify-end gap-2 pt-4">
                 <button type="button" onClick={() => setIsAddModalOpen(false)} className="btn btn-secondary btn-sm" disabled={creating}>Cancel</button>

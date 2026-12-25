@@ -7,7 +7,7 @@ interface Props { title?: string; subtitle?: string; actions?: React.ReactNode; 
 export default function Topbar({ title, subtitle, actions }: Props) {
   const { user } = useAuthStore();
 
-  const roleLabels: Record<string, string> = { placement: 'Placement Officer', admin: 'System Admin', hod: 'Head of Department', proctor: 'Faculty Proctor', student: 'Student' };
+  const roleLabels: Record<string, string> = { placement: 'Placement Officer', admin: 'College Admin', hod: 'Head of Department', proctor: 'Faculty Proctor', student: 'Student' };
 
   return (
     <header style={{ background: '#FFFFFF', borderBottom: '1px solid #E5E7EB', padding: '0 24px', height: 64, display: 'flex', alignItems: 'center', gap: 16, flexShrink: 0 }}>
@@ -20,7 +20,7 @@ export default function Topbar({ title, subtitle, actions }: Props) {
       {/* Actions & Overall Sync */}
       <div className="flex items-center gap-2">
         {actions}
-        <GlobalSyncButton />
+        {!['admin', 'placement'].includes(user?.role ?? '') && <GlobalSyncButton />}
       </div>
 
       {/* Right controls */}

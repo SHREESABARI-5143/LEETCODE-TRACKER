@@ -629,3 +629,22 @@
     width: 100%;
   }
 }
+
+/* College administration shares the original AppShell palette. */
+.ops.college-light {
+  --ink: var(--text-primary);
+  --mute: var(--text-secondary);
+  --blue: var(--accent);
+  min-height: 0;
+  background: transparent;
+  font: inherit;
+  font-size: 14px;
+}
+.ops.college-light h1 { font-size: 24px; letter-spacing: -.5px; }
+.ops.college-light .gold, .ops.college-light .ct .primary {
+  color: white;
+  background: var(--accent);
+  border-color: var(--accent);
+  padding: 8px 14px;
+}
+.ops.college-light .box, .ops.college-light .ct section { border-radius: 12px; }

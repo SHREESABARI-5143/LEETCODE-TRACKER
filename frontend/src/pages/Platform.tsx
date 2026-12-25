@@ -1471,54 +1471,35 @@ function Session({ id }: any) {
   );
 }
 export function CollegeOffice() {
-  const { institution, logout, user } = useAuthStore();
   const { pathname } = useLocation();
-  const pages: any[] = [
+  const tabs: any[] = [
     ['/admin', 'Overview', LayoutDashboard],
-    ['/admin/dept', 'Departments', Landmark],
-    ['/admin/users', 'Accounts', Users],
-    ['/subscription', 'Subscription', CreditCard],
+    ['/admin/users', 'Staff Accounts', Users],
+    ['/admin/dept', 'Departments', Building2],
   ];
   return (
-    <div className="ops">
-      <aside>
-        <Link className="brand" to="/admin">
-          <img alt="" src="/compass.svg" />
-          CodeTrack
-        </Link>
-        <div className="over">College administration</div>
-        <nav>
-          {pages.map(([path, title, Icon]) => (
-            <Link key={path} to={path} className={pathname === path ? 'selected' : ''}>
-              <Icon size={19} />
-              {title}
+    <div className="space-y-6 animate-fade-in">
+      <div className="border-b border-gray-200 pb-3">
+        <div className="flex gap-1.5 bg-[#FAFAFA] p-1 rounded-xl border border-gray-200 overflow-x-auto w-fit max-w-full">
+          {tabs.map(([path, label, Icon]) => (
+            <Link
+              key={path}
+              to={path}
+              className={
+                'px-3.5 py-2 rounded-lg text-xs font-bold flex items-center gap-2 whitespace-nowrap ' +
+                (pathname === path ? 'bg-[#C58A22] text-white' : 'text-gray-500')
+              }
+            >
+              <Icon size={14} />
+              {label}
             </Link>
           ))}
-        </nav>
-        <footer>
-          <ShieldCheck size={19} />
-          College Admin
-          <button
-            title="Sign out"
-            onClick={async () => {
-              await logout();
-              location.assign('/login');
-            }}
-          >
-            <LogOut size={17} />
-          </button>
-        </footer>
-      </aside>
-      <div className="workspace">
-        <div className="bar">
-          <Landmark size={18} />
-          <b>{institution?.name}</b>
-          <time>{institution?.code}</time>
-          {user?.email}
         </div>
-        <main key={pathname}>
-          <OfficePage page={pathname} />
-        </main>
+      </div>
+      <div className="ops college-light">
+        <div className="grid gap-5">
+          <OfficePage key={pathname} page={pathname} />
+        </div>
       </div>
     </div>
   );

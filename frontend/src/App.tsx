@@ -84,9 +84,11 @@ export default function App() {
 
         {/* Admin */}
         <Route element={<ProtectedRoute allowedRoles={['admin']} />}>
+          <Route element={<AppShell />}>
           <Route path="/admin" element={<CollegeOffice/>}/>
           <Route path="/admin/users" element={<CollegeOffice/>}/>
           <Route path="/admin/dept" element={<CollegeOffice/>}/>
+          </Route>
         </Route>
         <Route element={<ProtectedRoute allowedRoles={["hod","placement","proctor"]} />}>
           <Route element={<AppShell />}><Route path="/hod/reports" element={<Reports />} /></Route>

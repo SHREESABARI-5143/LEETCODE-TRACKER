@@ -27,15 +27,16 @@ function deriveSection(rollNumber) {
  */
 async function getProctorPerformance(req, res, next) {
   try {
-    const targetDeptId = req.scope?.isGlobal ? null : req.scope?.userDepartmentId || 1;
+    const targetDeptId = req.scope?.userDepartmentId;
+    if (!targetDeptId) return res.sendStatus(403);
 
     // Fetch proctors from database
     const [dbProctors] = await pool.query(
       `SELECT p.id, p.full_name AS name, u.email, p.designation, p.department AS department_name
        FROM proctors p
        LEFT JOIN users u ON p.user_id = u.id
-       WHERE p.is_active = true
-       ORDER BY p.full_name ASC`
+       WHERE p.is_active = true AND u.is_active AND u.department_id = ?
+       ORDER BY p.full_name ASC`, [targetDeptId]
     );
 
     const proctorsPool = dbProctors;
@@ -59,9 +60,9 @@ async function getProctorPerformance(req, res, next) {
            FROM leetcode_id_history
            GROUP BY student_id
          ) lc_hist ON s.id = lc_hist.student_id
-         WHERE s.year_of_study = ?
+         WHERE s.year_of_study = ? AND s.department_id = ? AND (s.proctor_id IS NULL OR (u.department_id = s.department_id AND u.is_active))
          ORDER BY ls.total_solved DESC, s.name ASC`,
-        [year]
+        [year, targetDeptId]
       );
 
       if (students.length === 0) {

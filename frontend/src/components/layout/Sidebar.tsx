@@ -19,6 +19,10 @@ interface NavItem {
 }
 
 const NAV_ITEMS: NavItem[] = [
+  { label: 'Dashboard', path: '/admin', icon: <LayoutDashboard size={18}/>, roles: ['admin'] },
+  { label: 'Staff Accounts', path: '/admin/users', icon: <Users size={18}/>, roles: ['admin'] },
+  { label: 'Departments', path: '/admin/dept', icon: <ShieldCheck size={18}/>, roles: ['admin'] },
+  { label: 'Subscription', path: '/subscription', icon: <ShieldCheck size={18}/>, roles: ['admin'] },
   {label:'Top 100',path:'/top',icon:<Trophy size={18}/>,roles:['hod','placement','proctor','student']},
   {label:'Student accounts',path:'/roster',icon:<Users size={18}/>,roles:['hod']},
   // Admin & HOD Navigation
