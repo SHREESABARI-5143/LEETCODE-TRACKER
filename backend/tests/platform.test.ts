@@ -204,6 +204,29 @@ async function main() {
   await api('top', null, accounts[1].token, 401);
   await api('top', null, (await accounts[1].login()).accessToken);
   await b.dispatch();
+  await api('activity', null, (await accounts[1].login()).accessToken, 403);
+  const before = await api('activity?view=sessions&role=SUPER_ADMIN', null, creators[1]);
+  assert.equal(before.rows.length, 3);
+  const login = before.rows.find((r) => r.actor === 'test2@example.org');
+  const otherLogin = before.rows.find((r) => r.actor === 'test1@example.org');
+  const acting = await api('colleges/' + accounts[1].id + '/open', {}, creators[1]);
+  await request('departments', { name: 'Physics', code: 'PHY' }, acting.accessToken, 201);
+  const session = await api('activity/' + login.id, null, creators[2]);
+  assert.ok(
+    session.rows.some(
+      (r) =>
+        r.action === 'Department created' &&
+        r.changes.name[1] === 'Physics' &&
+        r.college_id === accounts[1].id &&
+        r.actor === login.actor,
+    ),
+  );
+  assert.ok(!JSON.stringify(await api('activity/' + otherLogin.id, null, creators[2])).includes('Physics'));
+  const edits = await api('activity?view=changes', null, creators[0]);
+  assert.ok(edits.rows.some((r) => r.action === 'Access suspended' && r.changes.state[1] === 'suspended'));
+  assert.ok(!JSON.stringify(edits).includes('password_hash') && !JSON.stringify(edits).includes(pass));
+  assert.equal((await api('insights', null, creators[1])).trend.length, 30);
+  assert.equal((await api('colleges/' + accounts[1].id, null, creators[2])).people.length, 1);
   assert.ok(letters.some((m) => m.subject.startsWith('Welcome') && m.text.includes('/activate#')));
   assert.ok(!letters.some((m) => m.text.includes(pass)));
   console.log(

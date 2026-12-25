@@ -32,14 +32,7 @@ async function tx(fn) {
     conn.release();
   }
 }
-async function audit(q, id, actor, action, reason = '') {
-  await q.query('INSERT INTO public.ct_events(college_id,actor,action,reason) VALUES (?,?,?,?)', [
-    id,
-    actor,
-    action,
-    reason,
-  ]);
-}
+const audit = require('./activity').record;
 async function mail(q, c, subject, body, dedup, purpose = null, to = c.email) {
   if (!to) return;
   await q.query(

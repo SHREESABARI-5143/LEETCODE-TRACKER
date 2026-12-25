@@ -40,6 +40,7 @@ async function refreshToken(req, res, next) {
 
 async function logout(req, res, next) {
   try {
+    await require('../platform/activity').record(require('../config/db'),req.college?.id,req.actor,'Signed out','','action');
     res.clearCookie('token');
     res.json({ success: true, message: 'Successfully logged out.' });
   } catch (err) {

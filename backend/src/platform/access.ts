@@ -1,3 +1,4 @@
+const activity = require('./activity');
 const db = require('../config/db');
 const tenant = require('./context');
 const jwt = require('jsonwebtoken');
@@ -25,8 +26,15 @@ async function one(sql, args) {
   if (!r) deny();
   return r;
 }
-function issue(u, c = null, operator = null) {
-  const claim = { uid: u.id, cid: c?.id || 0, ver: u.session_version, cv: c?.version || 0, operator };
+function issue(u, c = null, operator = null, loginId = null) {
+  const claim = {
+    loginId,
+    uid: u.id,
+    cid: c?.id || 0,
+    ver: u.session_version,
+    cv: c?.version || 0,
+    operator,
+  };
   const info = c
     ? { id: c.id, name: c.name, code: c.code, logo: c.logo, status: status(c), allowed: allowed(c) }
     : null;
@@ -70,33 +78,38 @@ async function login(email, password, code = '') {
   if (c) {
     await tenant.run(c.id, () => db.query('UPDATE users SET last_login_at=NOW() WHERE id=?', [u.id]));
     await db.query('UPDATE public.ct_colleges SET last_seen=NOW(),logins=logins+1 WHERE id=?', [c.id]);
-  } else await db.query("INSERT INTO public.ct_events(actor,action) VALUES (?,'Creator login')", [e]);
-  return issue(u, c);
+  }
+  return issue(u, c, null, await activity.login(db, u, c));
 }
 async function resolve(token, refresh = false) {
   const t = jwt.verify(token, refresh ? keys().JWT_REFRESH_SECRET : keys().JWT_SECRET, {
     algorithms: ['HS256'],
   });
   if (t.kind !== (refresh ? 'refresh' : 'access')) deny();
-  if (t.cid === 0) return { u: await one(creator + 'slot=? AND version=?', [t.uid, t.ver]), c: null };
+  if (t.cid === 0)
+    return { u: await one(creator + 'slot=? AND version=?', [t.uid, t.ver]), c: null, loginId: t.loginId };
   const c = await one(
     "SELECT * FROM public.ct_colleges WHERE id=? AND version=? AND state NOT IN ('archived','pending')",
     [t.cid, t.cv],
   );
-  if (t.operator) await one(creator + 'slot=? AND version=?', [t.operator.id, t.operator.ver]);
+  const owner = t.operator
+    ? await one(creator + 'slot=? AND version=?', [t.operator.id, t.operator.ver])
+    : null;
   const u = await tenant.run(c.id, () => one(selectUser + 'u.id=? AND u.session_version=?', [t.uid, t.ver]));
   if (t.operator && u.role !== 'ADMIN') deny();
-  return { u, c, operator: t.operator };
+  return { u, c, operator: t.operator, owner, loginId: t.loginId };
 }
 async function refreshToken(token) {
-  const { u, c } = await resolve(token, true);
-  return issue(u, c);
+  const { u, c, loginId } = await resolve(token, true);
+  return issue(u, c, null, loginId);
 }
 function gate(type) {
   return async (req, res, next) => {
     try {
-      const { u, c, operator } = await resolve((req.headers.authorization || '').replace(/^Bearer /, ''));
-      if ((type === 'super') !== !c) return res.sendStatus(403);
+      const { u, c, operator, owner, loginId } = await resolve(
+        (req.headers.authorization || '').replace(/^Bearer /, ''),
+      );
+      if (type !== 'logout' && (type === 'super') !== !c) return res.sendStatus(403);
       if (c && type === 'paid' && !allowed(c))
         return res.status(402).json({ error: 'Subscription ' + status(c), status: status(c) });
       if (c && type === 'paid' && u.role === 'STUDENT' && !req.studentSafe) return res.sendStatus(403);
@@ -104,10 +117,15 @@ function gate(type) {
       req.user = safe;
       req.college = c;
       req.operator = operator;
-      req.actor = operator ? 'Creator ' + operator.id : u.email;
+      req.actor = (owner || u).email;
+      req.loginId = loginId;
       res.set('Cache-Control', 'no-store');
-      if (c) return tenant.run(c.id, next);
-      return next();
+      return activity.track(
+        req,
+        res,
+        { login: loginId, actor: req.actor, name: (owner || u).name, role: (owner || u).role },
+        () => (c ? tenant.run(c.id, next) : next()),
+      );
     } catch (e) {
       return res.status(401).json({ error: 'Session invalid or expired. Please sign in again.' });
     }

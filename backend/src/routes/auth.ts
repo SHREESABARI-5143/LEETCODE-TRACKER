@@ -14,7 +14,7 @@ const loginLimiter = rateLimit({
 
 router.post('/login', loginLimiter, authController.login);
 router.post('/refresh', authController.refreshToken);
-router.post('/logout', authenticateToken, authController.logout);
+router.post('/logout', require('../platform/access').gate('logout'), authController.logout);
 router.get('/me', authenticateToken, authController.getCurrentUser);
 
 module.exports = router;

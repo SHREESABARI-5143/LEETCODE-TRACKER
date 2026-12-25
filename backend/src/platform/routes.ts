@@ -15,15 +15,13 @@ const wrap = (fn) => async (req, res) => {
     if (req.method === 'POST') void b.dispatch();
   } catch (e) {
     const duplicate = e.code === '23505';
-    res
-      .status(e.http || (duplicate ? 409 : 400))
-      .json({
-        error: e.http
-          ? e.message
-          : duplicate
-            ? 'Name, email or ID already registered.'
-            : 'Unable to process this request. Check the details or request a fresh link.',
-      });
+    res.status(e.http || (duplicate ? 409 : 400)).json({
+      error: e.http
+        ? e.message
+        : duplicate
+          ? 'Name, email or ID already registered.'
+          : 'Unable to process this request. Check the details or request a fresh link.',
+    });
   }
 };
 const creator = access.gate('super'),
@@ -225,19 +223,19 @@ router.get(
     (SELECT amount FROM public.ct_orders WHERE college_id=c.id AND status='pending') AS pending FROM public.ct_colleges c ORDER BY c.id DESC`);
     for (const c of rows) {
       c.status = access.status(c);
-      if (c.state === 'pending') continue;
+      if (!c.legacy && !c.start_at) continue;
       const s = tenant.schema(c.id);
       const [[usage]] = await db.query(`SELECT (SELECT count(*)::int FROM ${s}.students) AS students,
-      (SELECT count(*)::int FROM ${s}.users WHERE role<>'STUDENT' AND is_active) AS staff,
-      (SELECT string_agg(email,', ') FROM ${s}.users WHERE role='ADMIN') AS admins,
+      (SELECT count(*)::int FROM ${s}.users u WHERE role<>'STUDENT' AND is_active AND NOT EXISTS (SELECT 1 FROM public.ct_creators k WHERE k.email=lower(u.email))) AS staff,
+      (SELECT string_agg(email,', ') FROM ${s}.users u WHERE role='ADMIN' AND is_active AND NOT EXISTS (SELECT 1 FROM public.ct_creators k WHERE k.email=lower(u.email))) AS admins,
+      (SELECT count(*)::int FROM ${s}.students WHERE active) AS enrolled,
+      (SELECT count(*)::int FROM ${s}.departments) AS departments,
+      (SELECT json_agg(x) FROM (SELECT year_of_study AS year,count(*)::int AS total FROM ${s}.students GROUP BY 1) x) AS years,
       (SELECT count(*)::int FROM ${s}.students WHERE last_synced_at>NOW()-interval '7 days') AS synced`);
       Object.assign(c, usage);
     }
-    const [events] = await db.query(
-      'SELECT e.*,c.name FROM public.ct_events e LEFT JOIN public.ct_colleges c ON e.college_id=c.id ORDER BY e.id DESC LIMIT 60',
-    );
     const [[queue]] = await db.query('SELECT count(*) AS pending FROM public.ct_mail WHERE sent_at IS NULL');
-    return { rows, events, queue, ready: b.configured() };
+    return { rows, queue, ready: b.configured() };
   }),
 );
 async function byId(req) {
@@ -248,7 +246,20 @@ async function byId(req) {
 router.get(
   '/colleges/:id',
   creator,
-  wrap(async (req) => details(await byId(req))),
+  wrap(async (req) => {
+    const c = await byId(req);
+    const info = await details(c);
+    if (c.legacy || c.start_at) {
+      const s = tenant.schema(c.id);
+      [info.people] = await db.query(
+        `SELECT u.name,u.email,u.is_active,u.last_login_at FROM ${s}.users u WHERE role='ADMIN' AND NOT EXISTS (SELECT 1 FROM public.ct_creators k WHERE k.email=lower(u.email)) ORDER BY is_active DESC,name`,
+      );
+      [info.units] = await db.query(
+        `SELECT d.name,d.code,count(s.id)::int AS students FROM ${s}.departments d LEFT JOIN ${s}.students s ON d.id=s.department_id GROUP BY d.id ORDER BY 3 DESC`,
+      );
+    }
+    return info;
+  }),
 );
 router.post(
   '/colleges/:id/open',
@@ -260,9 +271,9 @@ router.post(
       'SELECT * FROM ' + tenant.schema(c.id) + ".users WHERE role='ADMIN' AND is_active ORDER BY id LIMIT 1",
     );
     check(u, 'An administrator must first complete setup.');
-    await audit(db, c.id, req.actor, 'College dashboard accessed');
+    await audit(db, c.id, req.actor, 'College dashboard opened', '', 'action', u.name);
     const [[r]] = await db.query('SELECT version FROM public.ct_creators WHERE slot=?', [req.user.id]);
-    return access.issue(u, c, { id: req.user.id, ver: r.version });
+    return access.issue(u, c, { id: req.user.id, ver: r.version }, req.loginId);
   }),
 );
 router.post(
@@ -354,7 +365,42 @@ router.post(
         if (action === 'cancel')
           await mail(q, c, 'CodeTrack subscription cancelled', note, 'cancel:' + crypto.randomUUID());
       }
-      await audit(q, c.id, req.actor, action, action === 'extend' ? days + ' days · ' + note : note);
+      const [[after]] = await q.query('SELECT * FROM public.ct_colleges WHERE id=?', [c.id]);
+      const changes = {};
+      for (const key of [
+        'name',
+        'address',
+        'phone',
+        'website',
+        'logo',
+        'representative',
+        'designation',
+        'expires_at',
+        'state',
+        'cancel_request',
+      ]) {
+        if (String(c[key]) !== String(after[key])) changes[key] = [c[key], after[key]];
+      }
+      const labels = {
+        activate: 'Access restored',
+        cancel: 'Subscription cancelled',
+        archive: 'Institution archived',
+        edit: 'Institution details edited',
+        invite: 'Administrator invited',
+        resend: 'Verification requested',
+        extend: 'Subscription extended',
+        suspend: 'Access suspended',
+      };
+      await audit(
+        q,
+        c.id,
+        req.actor,
+        labels[action],
+        action === 'extend' ? days + ' days · ' + note : note,
+        Object.keys(changes).length ? 'change' : 'action',
+        action === 'invite' ? req.body.email : c.code,
+        changes,
+      );
     }),
   ),
 );
@@ -437,6 +483,82 @@ router.get(
       [req.user.student_id],
     );
     return row;
+  }),
+);
+const eventColumns = `e.id,e.kind,e.action,e.actor,e.actor_name,e.actor_role,e.created_at,e.login_id,e.reason,e.changes,e.target,e.college_id,c.name AS institution,c.code`;
+router.get(
+  '/activity',
+  creator,
+  wrap(async (req) => {
+    const where = [],
+      args = [];
+    const { q, college, role, days, view } = req.query;
+    if (view === 'sessions') where.push("e.kind='login'");
+    if (view === 'changes') where.push("e.kind='change'");
+    if (q) {
+      where.push("concat_ws(' ',e.actor,e.actor_name,e.action,e.target,c.name,c.code) ILIKE ?");
+      args.push('%' + String(q).slice(0, 120) + '%');
+    }
+    if (college) {
+      where.push(
+        '(e.college_id=? OR EXISTS(SELECT 1 FROM public.ct_events a WHERE a.login_id=e.id AND a.college_id=?))',
+      );
+      args.push(+college, +college);
+    }
+    if (role) {
+      where.push('e.actor_role=?');
+      args.push(role);
+    }
+    if ([1, 7, 30, 90].includes(+days)) {
+      where.push('e.created_at>=NOW()-make_interval(days=>?::int)');
+      args.push(+days);
+    }
+    const offset = Math.max(0, parseInt(req.query.offset) || 0);
+    const [rows] = await db.query(
+      `SELECT ${eventColumns}, count(*) OVER()::int AS total,
+   (SELECT count(*)::int FROM public.ct_events a WHERE a.login_id=e.id AND a.kind='change') AS edits,
+   (SELECT count(*)::int FROM public.ct_events a WHERE a.login_id=e.id) AS actions
+   FROM public.ct_events e LEFT JOIN public.ct_colleges c ON c.id=e.college_id
+   ${where.length ? 'WHERE ' + where.join(' AND ') : ''}
+   ORDER BY e.id DESC LIMIT 30 OFFSET ?`,
+      [...args, offset],
+    );
+    return { rows, total: rows[0]?.total || 0 };
+  }),
+);
+router.get(
+  '/activity/:id',
+  creator,
+  wrap(async (req) => {
+    const [[entry]] = await db.query(
+      `SELECT ${eventColumns} FROM public.ct_events e LEFT JOIN public.ct_colleges c ON c.id=e.college_id WHERE e.id=?`,
+      [+req.params.id],
+    );
+    check(entry, 'Entry not found', 404);
+    const login = entry.login_id || (entry.kind === 'login' ? entry.id : null);
+    if (!login) return { entry, rows: [entry], total: 1 };
+    const [rows] = await db.query(
+      `SELECT ${eventColumns},count(*) OVER()::int AS total FROM public.ct_events e LEFT JOIN public.ct_colleges c ON c.id=e.college_id
+ WHERE e.login_id=? OR e.id=? ORDER BY e.id LIMIT 50 OFFSET ?`,
+      [login, login, Math.max(0, parseInt(req.query.offset) || 0)],
+    );
+    return { entry, rows, total: rows[0]?.total || 0 };
+  }),
+);
+router.get(
+  '/insights',
+  creator,
+  wrap(async () => {
+    const [trend] = await db.query(`SELECT to_char(day,'YYYY-MM-DD') AS day,
+ count(e.id) FILTER (WHERE e.kind='login')::int AS logins,
+ count(e.id) FILTER (WHERE e.kind='change')::int AS changes
+ FROM generate_series(date_trunc('day',NOW() AT TIME ZONE 'Asia/Kolkata')-interval '29 days',date_trunc('day',NOW() AT TIME ZONE 'Asia/Kolkata'),interval '1 day') AS day
+ LEFT JOIN public.ct_events e ON e.created_at>=(day AT TIME ZONE 'Asia/Kolkata') AND e.created_at<((day+interval '1 day') AT TIME ZONE 'Asia/Kolkata')
+ GROUP BY day ORDER BY day`);
+    const [recent] = await db.query(
+      `SELECT ${eventColumns} FROM public.ct_events e LEFT JOIN public.ct_colleges c ON c.id=e.college_id WHERE kind='login' ORDER BY e.id DESC LIMIT 5`,
+    );
+    return { trend, recent };
   }),
 );
 module.exports = router;

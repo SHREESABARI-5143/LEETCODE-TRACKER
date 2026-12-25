@@ -87,11 +87,13 @@ function processSqlAndParams(text: string, params?: any[]): { sql: string; query
  * Enhanced query method on pool supporting both array-style and standard postgres result returns
  */
 const tenant=require('../platform/context');
+const activity=require('../platform/activity');
 async function scopedQuery(sql,params){
   const client=await pool.connect();
   try {
     await client.query('BEGIN');
     await client.query('SET LOCAL search_path TO '+tenant.schema(tenant.current()));
+    await activity.bind(client);
     const result=await client.query(sql,params);
     await client.query('COMMIT');
     return result;
@@ -110,7 +112,7 @@ pool.query = async function (text: any, params?: any): Promise<any> {
     queryParams = processed.queryParams;
   }
 
-  const result = await (tenant.current()===1 ? originalQuery : scopedQuery)(sql, queryParams);
+  const result = await (tenant.current()===1 && !(activity.current() && /^\s*(UPDATE|INSERT|DELETE|WITH)\b/i.test(sql)) ? originalQuery : scopedQuery)(sql, queryParams);
   // Return mysql2-style tuple array format [rows, fields] for code compatibility, while attaching pg result properties
   const rows: any = result.rows || [];
   rows.affectedRows = result.rowCount || 0;
@@ -131,6 +133,7 @@ pool.getConnection = async function (): Promise<any> {
     await client.query('BEGIN');
     transaction=true;
     await client.query('SET LOCAL search_path TO '+tenant.schema(college));
+    await activity.bind(client);
   }
   const connWrapper = {
     query: async function (text: any, params?: any): Promise<any> {
@@ -521,6 +524,7 @@ async function runMigrations(external=null) {
     await conn.query(`ALTER TABLE question_lists ADD COLUMN IF NOT EXISTS scheduled_end TIMESTAMPTZ, ADD COLUMN IF NOT EXISTS sync_after TIMESTAMPTZ, ADD COLUMN IF NOT EXISTS manual_questions BOOLEAN DEFAULT FALSE`);
     await require('../services/contestHistory').migrate(conn);
     await conn.query('ALTER TABLE students ADD COLUMN IF NOT EXISTS active boolean NOT NULL DEFAULT true; ALTER TABLE users ADD COLUMN IF NOT EXISTS student_id int UNIQUE REFERENCES students(id) ON DELETE CASCADE; ALTER TABLE users ADD COLUMN IF NOT EXISTS session_version int NOT NULL DEFAULT 1');
+    await activity.triggers(conn);
     if(!external) await conn.query('COMMIT');
     console.log('[PostgreSQL] Schema verified & migrations completed successfully.');
   } catch (err) {

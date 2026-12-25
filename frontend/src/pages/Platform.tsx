@@ -3,6 +3,24 @@ import { Navigate, useLocation } from 'react-router-dom';
 import { ArrowUpRight, ArrowLeft, Download, Plus, LogOut } from 'lucide-react';
 import { useAuthStore } from '../store/authStore';
 import './platform.css';
+import './console.css';
+import { Link, useSearchParams } from 'react-router-dom';
+import {
+  LayoutDashboard,
+  Landmark,
+  CreditCard,
+  History as ClockIcon,
+  ChevronRight,
+  Users,
+  GraduationCap,
+  Building2,
+  RefreshCw,
+  CalendarDays,
+  Search,
+  ShieldCheck,
+  ArrowRight,
+  Activity,
+} from 'lucide-react';
 
 const money = (v: any) => '₹' + (Number(v || 0) / 100).toLocaleString('en-IN');
 const date = (v: any) =>
@@ -299,116 +317,6 @@ function Tag({ c }: any) {
     </span>
   );
 }
-function Events({ rows }: any) {
-  return (
-    <section>
-      <h2>Activity log</h2>
-      <Table
-        cols={['Time', 'College', 'Activity', 'Details', 'By']}
-        rows={rows.map((e: any) => [date(e.created_at), e.name, e.action, e.reason, e.actor])}
-      />
-    </section>
-  );
-}
-function Directory() {
-  const { data, wait } = useData('colleges');
-  const [search, set] = useState('');
-  if (!data) return wait;
-  const list = data.rows.filter((c: any) => c.state !== 'archived');
-  const sum = (k: string) => money(list.reduce((s: number, c: any) => s + Number(c[k] || 0), 0));
-  const rows = list.filter((c: any) =>
-    [c.code, c.name, c.email, c.admins, c.status].join(' ').toLowerCase().includes(search.toLowerCase()),
-  );
-  const cols = [
-    'College ID',
-    'Institution',
-    'Official email',
-    'Administrator',
-    'Students',
-    'Staff',
-    'Plan',
-    'Payment',
-    'Start',
-    'Expiry',
-    'Status',
-    '7d synced',
-    'Logins',
-    'Last login',
-    'Registered',
-  ];
-  const report = rows.map((c: any) => [
-    c.code,
-    c.name,
-    c.email,
-    c.admins,
-    c.students || 0,
-    c.staff || 0,
-    c.plan,
-    c.pending ? 'Pending ' + money(c.pending) : c.legacy ? 'Legacy' : c.revenue > 0 ? 'Paid' : 'Unpaid',
-    date(c.start_at),
-    date(c.expires_at),
-    c.status,
-    c.synced || 0,
-    c.logins,
-    date(c.last_seen),
-    date(c.created_at),
-  ]);
-  return (
-    <>
-      <div className="line">
-        <div>
-          <small>Creator workspace</small>
-          <h1>College Management</h1>
-        </div>
-        <a className="primary" href="/platform?add=1">
-          <Plus size={17} /> Add college
-        </a>
-      </div>
-      <Metrics
-        values={{
-          'Registered colleges': list.length,
-          'Active subscriptions': list.filter(
-            (c: any) => !c.legacy && ['Active', 'Expiring soon'].includes(c.status),
-          ).length,
-          Expired: list.filter((c: any) => c.status === 'Expired').length,
-          Cancelled: list.filter((c: any) => c.status === 'Cancelled').length,
-          'Test revenue': sum('revenue'),
-          'Pending payments': sum('pending'),
-        }}
-      />
-      <section>
-        <div className="line">
-          <h2>Colleges · newest first</h2>
-          <button onClick={() => csv('CodeTrack-colleges', [cols, ...report])}>
-            <Download size={15} /> Export CSV
-          </button>
-        </div>
-        <input
-          aria-label="Search colleges"
-          placeholder="Find a college, email, ID or status"
-          value={search}
-          onChange={(e) => set(e.target.value)}
-        />
-        <Table
-          cols={['Actions', ...cols]}
-          rows={report.map((r: any[], i: number) => [
-            <a href={'/platform?id=' + rows[i].id}>
-              Manage ↗ {rows[i].cancel_request && '· Cancellation requested'}
-            </a>,
-            ...r.map((v, j) => (j === 10 ? <Tag c={rows[i]} /> : v)),
-          ])}
-        />
-        <p>
-          {data.ready
-            ? 'Razorpay test checkout configured'
-            : 'Test checkout and notifications awaiting configuration'}{' '}
-          · {data.queue.pending} emails queued. Legacy workspaces are excluded from paid totals.
-        </p>
-      </section>
-      <Events rows={data.events} />
-    </>
-  );
-}
 function History({ c }: any) {
   const [receipt, set] = useState<any>();
   return (
@@ -474,46 +382,73 @@ function Billing({ id }: any) {
     suspend: 'Suspend',
     activate: 'Reactivate',
     cancel: 'Approve cancellation / revoke',
-    archive: 'Delete · archive data',
+    archive: 'Archive institution',
   };
   return (
     <>
-      {id && <a href="/platform">← College Management</a>}
-      <div className="line">
-        <h1>{c.name}</h1>
-        <Tag c={c} />
-      </div>
+      {!id && (
+        <div className="line">
+          <h1>{c.name}</h1>
+          <Tag c={c} />
+        </div>
+      )}
       <section>
-        <h2>
-          {c.code} · {c.plan}
-        </h2>
-        <p>
-          {c.email} {c.phone} {c.website}
-        </p>
-        <p>
-          {c.address} · {c.representative} {c.designation}
-        </p>
-        <p>Subscription ID {c.subscription_id}</p>
-        <p>
-          Start {date(c.start_at)} · Expiry {date(c.expires_at)} · Last renewal {date(c.renewed_at)}
-        </p>
+        {id ? (
+          <>
+            <h2>Workspace access</h2>
+            <p>
+              Changes require a reason and appear in the activity log. Opening the dashboard switches this
+              browser to a 30-minute administrator session.
+            </p>
+          </>
+        ) : (
+          <>
+            {' '}
+            <h2>
+              {c.code} · {c.plan}
+            </h2>
+            <p>
+              {c.email} {c.phone} {c.website}
+            </p>
+            <p>
+              {c.address} · {c.representative} {c.designation}
+            </p>
+            <p>Subscription ID {c.subscription_id}</p>
+            <p>
+              Start {date(c.start_at)} · Expiry {date(c.expires_at)} · Last renewal {date(c.renewed_at)}
+            </p>
+          </>
+        )}
         {c.cancel_request && <p className="note">Cancellation requested · {c.cancel_request}</p>}
         {c.orders.some((o: any) => o.status === 'pending') && c.start_at && <p>Renewal pending</p>}
         {id && (
           <>
             <div className="line">
-              {(c.start_at || c.legacy) && (
+              {['Active', 'Expiring soon'].includes(c.status) && (
                 <>
                   <button onClick={open}>Open college dashboard ↗</button>
-                  <a href={'/platform?top=' + id}>Top 100 →</a>
+                  <a href={'/platform/institutions/' + id + '/ranking'}>Top 100 →</a>
                 </>
               )}
             </div>
             {error && <p role="alert">{error}</p>}
             <div className="line">
               {Object.keys(options)
-                .filter((k) =>
-                  c.state === 'pending' ? ['edit', 'resend', 'archive'].includes(k) : k !== 'resend',
+                .filter(
+                  (k) =>
+                    c.state !== 'archived' &&
+                    (
+                      {
+                        edit: true,
+                        resend: c.state === 'pending',
+                        invite: ['Active', 'Expiring soon'].includes(c.status),
+                        extend: c.start_at && c.state === 'enabled',
+                        suspend: c.state === 'enabled',
+                        activate: ['cancelled', 'suspended'].includes(c.state),
+                        cancel: ['enabled', 'suspended'].includes(c.state),
+                        archive: !c.legacy,
+                      } as any
+                    )[k],
                 )
                 .map((k) => (
                   <button className={k === action ? 'primary' : ''} key={k} onClick={() => set(k)}>
@@ -540,7 +475,10 @@ function Billing({ id }: any) {
                     <Field name="email" type="email" label="Administrator email" />
                   </>
                 )}
-                <Field name="reason" label="Reason for audit log" />
+                <Field name="reason" label="Reason for audit log" maxLength={500} />
+                <button type="button" onClick={() => set('')}>
+                  Discard
+                </button>
               </Form>
             )}
           </>
@@ -565,8 +503,7 @@ function Billing({ id }: any) {
           </details>
         )}
       </section>
-      <History c={c} />
-      {id && <Events rows={c.events} />}
+      {!id && <History c={c} />}
     </>
   );
 }
@@ -753,13 +690,13 @@ function Student() {
 export default function Platform() {
   const { pathname: page } = useLocation();
   const { user, institution, logout } = useAuthStore();
-  const params = new URLSearchParams(location.search);
+
   const isPublic = ['/partner', '/activate', '/subscription-result'].includes(page);
   const creator = user?.role === 'super_admin';
-  if (!isPublic && (!user || (page === '/platform') !== creator))
+  if (!isPublic && (!user || page.startsWith('/platform') !== creator))
     return <Navigate to={user ? '/' : '/login'} />;
-  const id = Number(params.get('id')) || null,
-    top = Number(params.get('top')) || null;
+  if (creator && !isPublic) return <Console />;
+
   return (
     <div className="ct">
       <header>
@@ -802,19 +739,6 @@ export default function Platform() {
             </p>
             <a href="/login">Sign in</a>
           </section>
-        ) : creator ? (
-          params.has('add') ? (
-            <Partner internal />
-          ) : id ? (
-            <Billing id={id} />
-          ) : top ? (
-            <>
-              <a href="/platform">← College Management</a>
-              <Top id={top} />
-            </>
-          ) : (
-            <Directory />
-          )
         ) : page === '/subscription' ? (
           user?.role === 'admin' ? (
             <Billing />
@@ -833,5 +757,714 @@ export default function Platform() {
         )}
       </main>
     </div>
+  );
+}
+
+const root = '/platform',
+  inst = root + '/institutions',
+  log = root + '/activity';
+const nav: any[] = [
+  ['', 'Overview', LayoutDashboard],
+  ['institutions', 'Institutions', Landmark],
+  ['subscriptions', 'Subscriptions', CreditCard],
+  ['activity', 'Activity log', ClockIcon],
+];
+const total = (rows: any[], key: string) => rows.reduce((n, r) => n + Number(r[key] || 0), 0);
+const fmt = (v: any) => Number(v || 0).toLocaleString('en-IN');
+function Console() {
+  const { user, logout } = useAuthStore(),
+    { pathname, search } = useLocation();
+  const [, , section = '', id, tab] = pathname.split('/');
+  const { data, wait } = useData('colleges');
+  const current = nav.find((n) => n[0] === section);
+  const old = new URLSearchParams(search);
+  if (!current) return <Navigate to={root} />;
+  if (!section && (old.has('id') || old.has('add') || old.has('top')))
+    return (
+      <Navigate to={inst + '/' + (old.get('id') || (old.has('top') ? old.get('top') + '/ranking' : 'new'))} />
+    );
+  const c = data?.rows.find((r: any) => String(r.id) === id);
+  return (
+    <div className="ops">
+      <aside>
+        <Link className="brand" to={root}>
+          <img src="/compass.svg" alt="" />
+          CodeTrack
+        </Link>
+        <div className="over">Administration</div>
+        <nav>
+          {nav.map(([key, title, Icon]) => (
+            <Link key={key} className={section === key ? 'selected' : ''} to={root + (key ? '/' + key : '')}>
+              <Icon size={19} />
+              {title}
+            </Link>
+          ))}
+        </nav>
+        <footer>
+          <ShieldCheck size={21} />
+          Super Admin
+          <button
+            title="Sign out"
+            onClick={async () => {
+              await logout();
+              location.assign('/login');
+            }}
+          >
+            <LogOut size={18} />
+          </button>
+        </footer>
+      </aside>
+      <div className="workspace">
+        <div className="bar">
+          <span>Workspace</span>
+          <ChevronRight size={15} />
+          <b>{current[1]}</b>
+          <time>
+            <CalendarDays size={16} />
+            {date(Date.now()).split(',')[0]}
+          </time>
+          <button title="Refresh data" onClick={() => window.dispatchEvent(new Event('rank-refresh'))}>
+            <RefreshCw size={16} />
+          </button>
+          <div className="avatar" title={user?.email}>
+            {user?.email?.slice(0, 2).toUpperCase()}
+          </div>
+        </div>
+        <main key={pathname}>
+          {!data ? (
+            wait
+          ) : section === 'activity' ? (
+            id ? (
+              <Session id={id} />
+            ) : (
+              <Audit rows={data.rows} />
+            )
+          ) : id === 'new' ? (
+            <div className="ct">
+              <Partner internal />
+            </div>
+          ) : id ? (
+            c ? (
+              <Profile c={c} tab={tab} />
+            ) : (
+              <Link to={inst}>Institution unavailable · Return to directory</Link>
+            )
+          ) : section ? (
+            <Directory data={data} billing={section === 'subscriptions'} />
+          ) : (
+            <Overview rows={data.rows} />
+          )}
+        </main>
+      </div>
+    </div>
+  );
+}
+function Heading({ title, sub, children }: any) {
+  return (
+    <div className="flexline">
+      <div>
+        <h1>{title}</h1>
+        <p>{sub}</p>
+      </div>
+      {children}
+    </div>
+  );
+}
+const add = (
+  <Link className="btn gold" to={inst + '/new'}>
+    <Plus size={17} />
+    Add institution
+  </Link>
+);
+function Stats({ items }: any) {
+  return (
+    <div className="stats">
+      {items.map(([label, value, Icon]: any) => (
+        <div className="box stat" key={label}>
+          <i>
+            <Icon size={22} />
+          </i>
+          <div>
+            {label}
+            <strong>{value}</strong>
+          </div>
+        </div>
+      ))}
+    </div>
+  );
+}
+function Overview({ rows }: any) {
+  const { data, wait } = useData('insights');
+  const [days, period] = useState(7);
+  const trend = data?.trend.slice(-days) || [];
+  const max = Math.ceil(Math.max(4, ...trend.flatMap((d: any) => [d.logins, d.changes])) / 4) * 4;
+  const years: any = {};
+  for (const c of rows) for (const y of c.years || []) years[y.year] = (years[y.year] || 0) + y.total;
+  const count = total(rows, 'students');
+  const colors = ['#385ee0', '#13aa95', '#f0af3f', '#8964db', '#71849b'];
+  let start = 0;
+  const slices = Object.keys(years).map((year, i) => {
+    const from = start;
+    start += (100 * years[year]) / count;
+    return { year, color: colors[i % 5], from, end: start };
+  });
+  return (
+    <>
+      <Heading title="Platform overview" sub="Enrollment, access and activity across all institutions.">
+        {add}
+      </Heading>
+      <Stats
+        items={[
+          ['Institutions', fmt(rows.length), Landmark],
+          ['Students', fmt(count), GraduationCap],
+          ['Active staff', fmt(total(rows, 'staff')), Users],
+          ['Departments', fmt(total(rows, 'departments')), Building2],
+        ]}
+      />
+      <div className="split">
+        <div className="box">
+          <div className="flexline">
+            <h2>Platform activity</h2>
+            <select aria-label="Chart period" value={days} onChange={(e) => period(+e.target.value)}>
+              <option value="7">Last 7 days</option>
+              <option value="30">Last 30 days</option>
+            </select>
+          </div>
+          {!data ? (
+            wait
+          ) : (
+            <>
+              <div className="legend">
+                <span>
+                  <em />
+                  {total(trend, 'logins')} sign-ins
+                </span>
+                <span>
+                  <em />
+                  {total(trend, 'changes')} changes
+                </span>
+              </div>
+              <div className="chart">
+                {[0, 1, 2, 3, 4].map((n) => (
+                  <span key={n} style={{ bottom: n * 25 + '%' }}>
+                    {(n * max) / 4}
+                  </span>
+                ))}
+                {trend.map((d: any, i: number) => (
+                  <div key={d.day} title={d.day + ' · ' + d.logins + ' sign-ins · ' + d.changes + ' changes'}>
+                    <b style={{ height: (d.logins / max) * 100 + '%' }} />
+                    <b style={{ height: (d.changes / max) * 100 + '%' }} />
+                    <small>{days === 7 || i % 5 === 0 ? d.day.slice(8) : ''}</small>
+                  </div>
+                ))}
+              </div>
+              <div className="bounds">
+                {trend[0].day} — {trend[days - 1].day} · IST
+              </div>
+            </>
+          )}
+        </div>
+        <div className="box">
+          <h2>Students by year</h2>
+          {count ? (
+            <div className="distribution">
+              <div
+                className="ring"
+                style={{
+                  background:
+                    'conic-gradient(' +
+                    slices.map((s) => s.color + ' ' + s.from + '% ' + s.end + '%').join(',') +
+                    ')',
+                }}
+              >
+                <div>
+                  <strong>{fmt(count)}</strong>Students
+                </div>
+              </div>
+              <div>
+                {slices.map((s) => (
+                  <div key={s.year}>
+                    <em style={{ background: s.color }} />
+                    Year {s.year} <b>{fmt(years[s.year])}</b>
+                  </div>
+                ))}
+              </div>
+            </div>
+          ) : (
+            <p>No enrollment records yet.</p>
+          )}
+        </div>
+      </div>
+      <div className="box">
+        <div className="flexline">
+          <h2>Newest institutions</h2>
+          <Link to={inst}>
+            View all <ArrowRight size={15} />
+          </Link>
+        </div>
+        <Listings rows={rows.slice(0, 5)} />
+      </div>
+      <div className="box">
+        <div className="flexline">
+          <h2>Recent sign-ins</h2>
+          <Link to={log}>
+            Activity log <ArrowRight size={15} />
+          </Link>
+        </div>
+        {data && <Entries rows={data.recent} />}
+      </div>
+    </>
+  );
+}
+function Badge({ c }: any) {
+  return (
+    <span
+      className={
+        'badge ' + (c.status === 'Expired' ? 'suspended' : c.status === 'Expiring soon' ? 'pending' : c.state)
+      }
+    >
+      {c.status}
+    </span>
+  );
+}
+function Listings({ rows, billing }: any) {
+  return (
+    <div className="list">
+      <div className="item labels">
+        <span>Institution</span>
+        <span>{billing ? 'Plan' : 'Students'}</span>
+        <span>{billing ? 'Paid' : 'Staff'}</span>
+        <span>{billing ? 'Expires (IST)' : 'Departments'}</span>
+        <span>Status</span>
+      </div>
+      {rows.map((c: any) => (
+        <Link key={c.id} className="item" to={inst + '/' + c.id + (billing ? '/billing' : '')}>
+          <div className="identity">
+            <i>
+              <Landmark size={19} />
+            </i>
+            <div>
+              <b>{c.name}</b>
+              <small>
+                {c.code} · {c.legacy ? 'Legacy' : c.plan}
+                {c.cancel_request ? ' · Cancellation requested' : ''}
+              </small>
+            </div>
+          </div>
+          <span>{billing ? (c.legacy ? 'Legacy' : c.plan) : fmt(c.students)}</span>
+          <span>{billing ? money(c.revenue) : fmt(c.staff)}</span>
+          <span>{billing ? date(c.expires_at).split(',')[0] : fmt(c.departments)}</span>
+          <Badge c={c} />
+          <ChevronRight size={16} />
+        </Link>
+      ))}
+      {!rows.length && <p>No institutions match this view.</p>}
+    </div>
+  );
+}
+function Directory({ data, billing }: any) {
+  const [q, search] = useState(''),
+    [status, set] = useState('');
+  const rows = data.rows.filter(
+    (c: any) =>
+      (!status || c.status === status) &&
+      [c.name, c.email, c.code, c.admins, c.representative]
+        .join(' ')
+        .toLowerCase()
+        .includes(q.trim().toLowerCase()),
+  );
+  const keys = billing
+    ? ['code', 'name', 'status', 'plan', 'expires_at', 'revenue', 'pending']
+    : ['code', 'name', 'email', 'phone', 'status', 'students', 'staff', 'departments'];
+  return (
+    <>
+      <Heading
+        title={billing ? 'Subscriptions' : 'Institutions'}
+        sub={
+          billing
+            ? 'Review test payments, renewals and access.'
+            : 'Select an institution to manage its people, billing and access.'
+        }
+      >
+        {!billing && add}
+      </Heading>
+      {billing && (
+        <>
+          <Stats
+            items={[
+              ['Test payments', money(total(data.rows, 'revenue')), CreditCard],
+              ['Pending', money(total(data.rows, 'pending')), ClockIcon],
+              [
+                'Expiring soon',
+                data.rows.filter((c: any) => c.status === 'Expiring soon').length,
+                CalendarDays,
+              ],
+              ['Cancellation requests', data.rows.filter((c: any) => c.cancel_request).length, Activity],
+            ]}
+          />
+          <p>
+            {data.ready ? 'Test checkout enabled' : 'Test checkout and email setup incomplete'} ·{' '}
+            {data.queue.pending} emails queued. CSV amounts in paise.
+          </p>
+        </>
+      )}
+      <div className="box">
+        <div className="filters">
+          <label>
+            <Search size={17} />
+            <input
+              placeholder="Search institution, ID or email"
+              value={q}
+              onChange={(e) => search(e.target.value)}
+            />
+          </label>
+          <select aria-label="Status" onChange={(e) => set(e.target.value)}>
+            <option value="">All statuses</option>
+            {Array.from(new Set<string>(data.rows.map((c: any) => c.status))).map((s) => (
+              <option key={s}>{s}</option>
+            ))}
+          </select>
+          <button
+            className="btn"
+            onClick={() =>
+              csv(billing ? 'subscriptions' : 'institutions', [
+                keys,
+                ...rows.map((c: any) => keys.map((k) => c[k])),
+              ])
+            }
+          >
+            <Download size={16} />
+            Export CSV
+          </button>
+        </div>
+        <Listings rows={rows} billing={billing} />
+        <p>
+          {rows.length} of {data.rows.length} institutions
+        </p>
+      </div>
+    </>
+  );
+}
+
+function Profile({ c, tab = 'profile' }: any) {
+  const { data, wait } = useData('colleges/' + c.id);
+  const base = inst + '/' + c.id;
+  return (
+    <>
+      <Link to={inst}>
+        <ArrowLeft size={16} />
+        All institutions
+      </Link>
+      <Heading
+        title={c.name}
+        sub={c.code + ' · ' + (c.legacy ? 'Legacy' : c.plan) + ' · Registered ' + date(c.created_at)}
+      >
+        <Badge c={c} />
+      </Heading>
+      <Stats
+        items={[
+          ['Students', fmt(c.students), GraduationCap],
+          ['Active students', fmt(c.enrolled), Users],
+          ['Departments', fmt(c.departments), Building2],
+          ['Synced in 7 days', fmt(c.synced), RefreshCw],
+        ]}
+      />
+      <div className="tabs">
+        {Object.entries({
+          profile: 'Profile',
+          people: 'People & departments',
+          billing: 'Billing',
+          manage: 'Manage access',
+          ...(c.start_at || c.legacy ? { ranking: 'Top 100' } : {}),
+        }).map(([key, title]) => (
+          <Link key={key} className={key === tab ? 'on' : ''} to={base + '/' + key}>
+            {title}
+          </Link>
+        ))}
+        <Link to={log + '?college=' + c.id + '&view=all'}>Activity log ↗</Link>
+      </div>
+      {!data ? (
+        wait
+      ) : tab === 'manage' ? (
+        <div className="ct">
+          <Billing id={c.id} />
+        </div>
+      ) : tab === 'ranking' ? (
+        <div className="ct">
+          <Top id={c.id} />
+        </div>
+      ) : tab === 'billing' ? (
+        <>
+          <Info
+            title="Subscription"
+            fields={{
+              Plan: c.legacy ? 'Legacy' : c.plan,
+              'Subscription ID': c.subscription_id,
+              Started: date(c.start_at),
+              Expires: date(c.expires_at),
+              'Last renewal': date(c.renewed_at),
+              'Cancellation request': c.cancel_request,
+            }}
+          />
+          <div className="ct">
+            <History c={data} />
+          </div>
+        </>
+      ) : tab === 'people' ? (
+        <div className="split">
+          <div className="box">
+            <h2>College administrators</h2>
+            {data.people?.map((p: any) => (
+              <div className="row" key={p.email}>
+                <b>{p.name}</b> · {p.is_active ? 'Active' : 'Inactive'}
+                <p>{p.email}</p>Last sign-in · {date(p.last_login_at)}
+              </div>
+            ))}
+            {!data.people?.length && <p>No administrators yet.</p>}
+            <Link to={base + '/manage'}>Manage access →</Link>
+          </div>
+          <div className="box">
+            <h2>Departments</h2>
+            {data.units?.map((u: any) => (
+              <div className="row" key={u.code}>
+                <b>{u.name}</b> · {u.code}
+                <p>{u.students} students</p>
+              </div>
+            ))}
+            {!data.units?.length && <p>No departments yet.</p>}
+          </div>
+        </div>
+      ) : (
+        <div className="split">
+          <Info
+            title="Institution details"
+            fields={{
+              'Official email': c.email,
+              Phone: c.phone,
+              Website: c.website,
+              Address: c.address,
+              Representative: c.representative,
+              Designation: c.designation,
+            }}
+          />
+          <Info
+            title="Account"
+            fields={{
+              'Institution ID': c.code,
+              Status: c.status,
+              'Last sign-in': date(c.last_seen),
+              'Active staff': c.staff,
+              'Email verification': c.verified ? 'Verified' : c.legacy ? 'Legacy' : 'Pending',
+              'Plan expiry': date(c.expires_at),
+            }}
+          />
+        </div>
+      )}
+    </>
+  );
+}
+function Info({ title, fields }: any) {
+  return (
+    <div className="box">
+      <h2>{title}</h2>
+      {Object.entries(fields).map(([k, v]: any) => (
+        <div className="pair" key={k}>
+          <span>{k}</span>
+          <b>{v ?? '—'}</b>
+        </div>
+      ))}
+    </div>
+  );
+}
+function Entries({ rows }: any) {
+  return (
+    <div className="list">
+      {rows.map((r: any) => (
+        <Link key={r.id} className="item entry" to={log + '/' + r.id + location.search}>
+          <div className="identity">
+            <div className="avatar">{(r.actor_name || r.actor || 'CT').slice(0, 2).toUpperCase()}</div>
+            <div>
+              <b>{r.actor_name || r.actor || 'System'}</b>
+              <small>{r.actor_name ? r.actor : r.actor_role?.replace('_', ' ')}</small>
+            </div>
+          </div>
+          <div>
+            {r.institution || 'Platform'}
+            <small>{r.actor_name && r.actor_role?.replace('_', ' ')}</small>
+          </div>
+          <div>{date(r.created_at)}</div>
+          <div>
+            <b>
+              {r.kind === 'login' && r.actions != null && r.action !== 'Creator login'
+                ? r.edits + ' changes'
+                : r.action}
+            </b>
+            <small>
+              {r.kind === 'login' && r.actions != null && r.action !== 'Creator login'
+                ? r.actions + ' recorded events'
+                : r.target}
+            </small>
+          </div>
+          <ChevronRight size={16} />
+        </Link>
+      ))}
+      {!rows.length && <p>No matching activity recorded.</p>}
+    </div>
+  );
+}
+function Pager({ offset, total, size, go }: any) {
+  return (
+    <div className="flexline">
+      <p>
+        {total ? offset + 1 : 0}–{Math.min(offset + size, total)} of {total}
+      </p>
+      <div className="filters">
+        <button className="btn" disabled={!offset} onClick={() => go(offset - size)}>
+          Previous
+        </button>
+        <button className="btn" disabled={offset + size >= total} onClick={() => go(offset + size)}>
+          Next
+        </button>
+      </div>
+    </div>
+  );
+}
+function Audit({ rows }: any) {
+  const [params, set] = useSearchParams();
+  const view = params.get('view') || 'sessions';
+  const [term, type] = useState(params.get('q') || '');
+  function change(k: string, v: string) {
+    const next = new URLSearchParams(params);
+    next.delete('offset');
+    if (v) next.set(k, v);
+    else next.delete(k);
+    set(next, { replace: true });
+  }
+  useEffect(() => {
+    const timer = setTimeout(() => {
+      if (term !== (params.get('q') || '')) change('q', term);
+    }, 300);
+    return () => clearTimeout(timer);
+  }, [term, params]);
+  const { data, wait } = useData(
+    'activity?view=' + view + '&' + new URLSearchParams([...params].filter(([k]) => k !== 'view')),
+  );
+  return (
+    <>
+      <Heading
+        title="Activity log"
+        sub="Select a sign-in to see the actions and changes recorded during that session."
+      />
+      <div className="tabs">
+        {Object.entries({ sessions: 'Sign-ins', changes: 'Changes', all: 'All events' }).map(([k, v]) => (
+          <button key={k} className={view === k ? 'on' : ''} onClick={() => change('view', k)}>
+            {v}
+          </button>
+        ))}
+      </div>
+      <div className="box">
+        <div className="filters">
+          <label>
+            <Search size={16} />
+            <input
+              placeholder="Search name, email or event"
+              value={term}
+              onChange={(e) => type(e.target.value)}
+            />
+          </label>
+          {Object.entries({
+            college: [['', 'All institutions'], ...rows.map((r: any) => [r.id, r.name])],
+            role: [
+              ['', 'All roles'],
+              ...['SUPER_ADMIN', 'ADMIN', 'HOD', 'PROCTOR', 'PLACEMENT', 'STUDENT'].map((r) => [
+                r,
+                r.replace('_', ' '),
+              ]),
+            ],
+            days: [
+              ['', 'All time'],
+              ...[1, 7, 30, 90].map((n) => [n, n === 1 ? 'Last 24 hours' : 'Last ' + n + ' days']),
+            ],
+          }).map(([k, opts]) => (
+            <select
+              key={k}
+              aria-label={k}
+              value={params.get(k) || ''}
+              onChange={(e) => change(k, e.target.value)}
+            >
+              {opts.map(([v, t]) => (
+                <option key={v} value={v}>
+                  {t}
+                </option>
+              ))}
+            </select>
+          ))}
+        </div>
+        {data ? (
+          <>
+            <Entries rows={data.rows} />
+            <Pager
+              offset={Number(params.get('offset'))}
+              size={30}
+              total={data.total}
+              go={(n: number) => change('offset', String(n))}
+            />
+          </>
+        ) : (
+          wait
+        )}
+      </div>
+    </>
+  );
+}
+function Session({ id }: any) {
+  const [offset, go] = useState(0);
+  const { data, wait } = useData('activity/' + id + '?offset=' + offset);
+  if (!data) return wait;
+  const r = data.entry;
+  return (
+    <>
+      <Link to={log + location.search}>
+        <ArrowLeft size={16} />
+        Activity log
+      </Link>
+      <Heading
+        title={r.actor_name || r.actor || 'System'}
+        sub={[r.actor_name && r.actor, r.actor_role?.replace('_', ' '), r.institution || 'Platform']
+          .filter(Boolean)
+          .join(' · ')}
+      />
+      <div className="box">
+        <h2>Activity timeline</h2>
+        {r.action === 'Creator login' || (!r.login_id && r.kind !== 'login') ? (
+          <p>No linked session is available for this entry.</p>
+        ) : data.total === 1 ? (
+          <p>No further actions recorded for this session.</p>
+        ) : null}
+        {r.login_id && (
+          <p>
+            Selected event · {r.action} · {r.target} · {date(r.created_at)}
+          </p>
+        )}
+        {data.rows.map((e: any) => (
+          <article className="event" key={e.id}>
+            <small>
+              {date(e.created_at)} · {e.institution || 'Platform'}
+            </small>
+            <h3>
+              {e.action} {e.target && ' · ' + e.target}
+            </h3>
+            {e.reason && <p>{e.reason}</p>}
+            {Object.entries(e.changes || {}).map(([key, pair]: any) => (
+              <div className="diff" key={key}>
+                <b>{key.replaceAll('_', ' ')}</b>
+                <span>{String(pair[0] ?? '—')}</span> → <span>{String(pair[1] ?? '—')}</span>
+              </div>
+            ))}
+          </article>
+        ))}
+        {data.total > 50 && <Pager offset={offset} total={data.total} size={50} go={go} />}
+      </div>
+    </>
   );
 }
