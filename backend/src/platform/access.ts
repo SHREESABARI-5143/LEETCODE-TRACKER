@@ -112,6 +112,23 @@ function gate(type) {
       if (type !== 'logout' && (type === 'super') !== !c) return res.sendStatus(403);
       if (c && type === 'paid' && !allowed(c))
         return res.status(402).json({ error: 'Subscription ' + status(c), status: status(c) });
+      if (c && type === 'paid' && !req.studentSafe) {
+        const area = req.baseUrl.toLowerCase().split('/').pop();
+        if (
+          u.role === 'ADMIN' &&
+          !(area === 'auth' || (area === 'departments' && ['GET', 'POST'].includes(req.method)))
+        )
+          return res.sendStatus(403);
+        if (
+          u.role === 'PLACEMENT' &&
+          !(
+            area === 'auth' ||
+            (area === 'reports' && (req.method === 'GET' || req.path === '/dashboard/export')) ||
+            (area === 'departments' && req.method === 'GET')
+          )
+        )
+          return res.sendStatus(403);
+      }
       if (c && type === 'paid' && u.role === 'STUDENT' && !req.studentSafe) return res.sendStatus(403);
       const { password_hash, session_version, ...safe } = u;
       req.user = safe;

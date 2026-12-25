@@ -127,10 +127,47 @@ async function main() {
     const session = await login();
     const token = session.accessToken;
     await api('colleges', null, token, 403);
+    await api('office', { action: 'department', name: 'Computing', code: 'CS' }, token);
+    await api(
+      'office',
+      { action: 'create', name: 'Head', email: 'head@example.org', role: 'HOD', department: 1, pass },
+      token,
+    );
+    await api(
+      'office',
+      { action: 'create', name: 'Placement', email: 'jobs@example.org', role: 'PLACEMENT' },
+      token,
+    );
+    const [[invite]] = await db.query(
+      "SELECT id FROM ct_mail WHERE college_id=? AND recipient='jobs@example.org'",
+      [c.id],
+    );
+    await api('activate', { token: b.sign({ mid: invite.id }), pass });
+    const staff = async (email) =>
+      (await request('auth/login', { email, password: pass, collegeCode: code })).accessToken;
+    const hod = await staff('head@example.org'),
+      placement = await staff('jobs@example.org');
+    await api('office', null, placement, 403);
+    await api(
+      'office',
+      {
+        action: 'create',
+        role: 'PROCTOR',
+        department: 1,
+        name: 'Faculty',
+        email: 'faculty@example.edu',
+        pass,
+      },
+      token,
+    );
+    await request('upload/commit', { targetDeptId: 2, mapped: [] }, hod, 403);
+    await request('upload/commit', { mapped: [] }, token, 403);
+    await api('office', { action: 'terminate', email, reason: 'self' }, token, 403);
+    await api('roster', null, token, 403);
     await api(
       'roster',
       { name, roll: '001', handle: 'test', year: 1, email: 'student@example.org', pass },
-      token,
+      hod,
     );
     const student = (
       await request('auth/login', { email: 'student@example.org', password: pass, collegeCode: code })
@@ -140,27 +177,33 @@ async function main() {
     await api('billing', null, student, 403);
     const fresh = await request('auth/refresh', { refreshToken: session.refreshToken });
     assert.equal(fresh.user.college.code, code);
-    accounts.push({ id: c.id, name, token, login, code });
+    accounts.push({ id: c.id, name, token, login, code, hod, placement, student });
   }
   for (const token of creators) assert.equal((await api('colleges', null, token)).rows.length, 3);
   for (const a of accounts) {
     const other = accounts.find((x) => x !== a);
-    const top = await api('top?college_id=' + other.id, null, a.token);
+    const top = await api('top?college_id=' + other.id, null, a.placement);
     assert.deepEqual(
       top.rows.map((x) => x.name),
       [a.name],
     );
     assert.equal((await api('billing', null, a.token)).code, a.code);
-    assert.ok(
-      !JSON.stringify(await request('students?college_id=' + other.id, null, a.token)).includes(other.name),
+    await request('students?college_id=' + other.id, null, a.token, 403);
+    await api('top', null, a.token, 403);
+    await api(
+      'office',
+      { action: 'terminate', email: 'student@example.org', reason: 'Left college' },
+      a.token,
     );
+    await api('student', null, a.student, 401);
+    await api('office', { action: 'terminate', email: 'head@example.org', reason: 'Staff change' }, a.token);
+    await api('roster', null, a.hod, 401);
     const admin = (await api('colleges/' + a.id + '/open', {}, creators[1])).accessToken;
-    assert.equal((await api('roster', null, admin)).rows[0].name, a.name);
+    await api('roster', null, admin, 403);
   }
   for (const school of accounts) {
     const tenant = require('../src/platform/context');
     await tenant.run(school.id, async () => {
-      await db.query("INSERT INTO departments(name,code) VALUES ('Computing','CS')");
       await db.query(
         "INSERT INTO students(name,roll_number,year_of_study,department_id,leetcode_username) SELECT ?::text||i,'r'||i,2,1,'u'||i FROM generate_series(1,105)i",
         [school.name],
@@ -170,39 +213,42 @@ async function main() {
   }
   await Promise.all(
     accounts.map(async (school) => {
-      const top = await api('top?year=2&dept=Computing', null, school.token);
+      const top = await api('top?year=2&dept=Computing', null, school.placement);
       assert.equal(top.rows.length, 100);
       assert.ok(top.rows.every((r, i) => r.name.startsWith(school.name) && r.score === 106 - i));
       await request(
         'v1/users',
         { role: 'SUPER_ADMIN', name: 'Unprivileged', password: pass, email: 'nobody@example.org' },
         school.token,
-        400,
+        403,
       );
-      await request('v1/leaderboard', null, school.token);
-      await request('v1/reports/dashboard', null, school.token);
-      await request('v1/analytics/contests', null, school.token);
+      await request('v1/leaderboard', null, school.token, 403);
+      await request('v1/reports/dashboard', null, school.token, 403);
+      await request('v1/analytics/contests', null, school.token, 403);
+      const report = await request('v1/reports/dashboard', null, school.placement);
+      assert.equal(report.students.length, 106);
+      assert.equal(report.departments[0].code, 'CS');
       await request('v1/departments', null, school.token);
     }),
   );
   const a = accounts[0];
   await db.query("UPDATE ct_colleges SET expires_at=NOW()-interval '1 hour' WHERE id=?", [a.id]);
-  await api('top', null, a.token, 402);
+  await api('office', null, a.token, 402);
   await request('students', null, a.token, 402);
   await b.lifecycle();
   const renew = await api('renew', { plan: 'annual' }, a.token);
   await confirm(renew);
-  await api('top', null, a.token);
+  await api('office', null, a.token);
   await api('cancel', { reason: 'Requested' }, a.token);
   await api('colleges/' + a.id + '/manage', { action: 'cancel', reason: 'Approved' }, creators[0]);
-  await api('top', null, a.token, 401);
-  await api('top', null, (await a.login()).accessToken, 402);
-  await api('top', null, accounts[1].token);
+  await api('office', null, a.token, 401);
+  await api('office', null, (await a.login()).accessToken, 402);
+  await api('office', null, accounts[1].token);
   const manage = 'colleges/' + accounts[1].id + '/manage';
   for (const action of ['suspend', 'activate', 'extend'])
     await api(manage, { action, reason: 'Test', days: 2 }, creators[2]);
-  await api('top', null, accounts[1].token, 401);
-  await api('top', null, (await accounts[1].login()).accessToken);
+  await api('office', null, accounts[1].token, 401);
+  await api('office', null, (await accounts[1].login()).accessToken);
   await b.dispatch();
   await api('activity', null, (await accounts[1].login()).accessToken, 403);
   const before = await api('activity?view=sessions&role=SUPER_ADMIN', null, creators[1]);

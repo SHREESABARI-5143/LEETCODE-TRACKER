@@ -233,7 +233,7 @@ async function dispatch() {
   if (!env.RESEND_API_KEY || !env.EMAIL_FROM) return;
   try {
     const [jobs] =
-      await db.query(`WITH ready AS (SELECT id FROM public.ct_mail WHERE sent_at IS NULL AND next_at<=NOW()
+      await db.query(`WITH ready AS (SELECT id FROM public.ct_mail WHERE sent_at IS NULL AND used_at IS NULL AND next_at<=NOW()
       ORDER BY created_at LIMIT 30 FOR UPDATE SKIP LOCKED)
       UPDATE public.ct_mail m SET next_at=NOW()+interval '2 minutes',attempts=attempts+1 FROM ready r,public.ct_colleges c
       WHERE m.id=r.id AND c.id=m.college_id RETURNING m.*,c.name,c.code`);

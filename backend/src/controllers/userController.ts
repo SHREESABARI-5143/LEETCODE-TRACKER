@@ -4,13 +4,14 @@ const bcrypt = require('bcrypt');
 
 async function listUsers(req, res, next) {
   try {
+    if(req.user.role==='HOD'&&!req.user.department_id)return res.sendStatus(403);
     const [users] = await pool.query(
       `SELECT u.id, u.name, u.email, u.role, u.department_id, u.is_active, u.last_login_at, u.created_at,
               d.name AS department_name, d.code AS department_code
        FROM users u
        LEFT JOIN departments d ON u.department_id = d.id
-       WHERE u.role<>'STUDENT' AND (current_schema()<>'public' OR NOT EXISTS(SELECT 1 FROM public.ct_creators WHERE email=lower(u.email)))
-       ORDER BY u.created_at DESC`
+       WHERE u.role='PROCTOR' AND u.department_id=? AND (current_schema()<>'public' OR NOT EXISTS(SELECT 1 FROM public.ct_creators WHERE email=lower(u.email)))
+       ORDER BY u.created_at DESC`,[req.user.department_id]
     );
     res.json(users);
   } catch (err) {
@@ -20,6 +21,7 @@ async function listUsers(req, res, next) {
 
 async function createUser(req, res, next) {
   try {
+    if(req.user.role==='HOD')req.body.department_id=req.user.department_id;
     const newUser = await authService.createUser(req.body, req.user.role);
     res.status(201).json({ success: true, user: newUser });
   } catch (err) {

@@ -26,7 +26,7 @@ async function uploadStudents(req, res, next) {
       const conn = pool;
       {
         // Fetch proctors and their aliases
-        const [proctors] = await conn.query(`SELECT id, full_name, normalized_name, department FROM proctors WHERE is_active = true`);
+        const [proctors] = await conn.query(`SELECT p.id,p.full_name,p.normalized_name,p.department FROM proctors p JOIN users u ON p.user_id=u.id WHERE p.is_active AND u.is_active AND u.department_id=?`,[req.user.department_id]);
         dbProctors = proctors;
         const [dbAliases] = await conn.query(`SELECT proctor_id, alias_normalized FROM proctor_aliases`);
         
@@ -77,7 +77,8 @@ async function uploadStudents(req, res, next) {
 
 async function commitUpload(req, res, next) {
   const { fileName, defaultYear, mapped, unmatched, errors, autoCreateProctors } = req.body;
-  const targetDeptId = req.body.targetDeptId || req.user?.department_id || 1;
+  const targetDeptId = req.user.department_id;
+  if(!targetDeptId || (req.body.targetDeptId && Number(req.body.targetDeptId)!==targetDeptId))return res.sendStatus(403);
 
   let successfulCount = 0;
   let failedCount = (errors || []).length;
@@ -94,7 +95,7 @@ async function commitUpload(req, res, next) {
     const uploadedBy = req.user?.id || null;
 
     // Build proctor lookup list with aliases for fuzzy matching
-    const [dbProctors] = await conn.query(`SELECT id, full_name, normalized_name, department FROM proctors WHERE is_active = true`);
+    const [dbProctors] = await conn.query(`SELECT p.id,p.full_name,p.normalized_name,p.department FROM proctors p JOIN users u ON p.user_id=u.id WHERE p.is_active AND u.is_active AND u.department_id=?`,[req.user.department_id]);
     const [dbAliases] = await conn.query(`SELECT proctor_id, alias_normalized FROM proctor_aliases`);
     const proctorsList = dbProctors.map(p => {
       const aliases = dbAliases.filter(a => a.proctor_id === p.id).map(a => a.alias_normalized);
@@ -107,6 +108,7 @@ async function commitUpload(req, res, next) {
     for (const student of allStudents) {
       try {
         let finalProctorId = student.proctor_id && student.proctor_id !== 'AUTO_CREATE' ? Number(student.proctor_id) : null;
+        if(finalProctorId && !dbProctors.some(p=>p.id===finalProctorId)){failedCount++;continue;}
         const nameToMatch = student.raw_proctor_name || student.proctor_name;
 
         // Attempt fuzzy matching if no proctor_id is assigned
@@ -136,15 +138,15 @@ async function commitUpload(req, res, next) {
 
                 const defaultPassHash = await bcrypt.hash(require('crypto').randomBytes(32).toString('hex'), 12);
                 const [insertUser] = await conn.query(
-                  `INSERT INTO users (name, email, password_hash, role, is_active, created_at) VALUES (?, ?, ?, 'PROCTOR', TRUE, CURRENT_TIMESTAMP) RETURNING id`,
-                  [rawNameClean, email, defaultPassHash]
+                  `INSERT INTO users (name, email, password_hash, role, is_active,department_id, created_at) VALUES (?, ?, ?, 'PROCTOR', TRUE,?, CURRENT_TIMESTAMP) RETURNING id`,
+                  [rawNameClean, email, defaultPassHash,targetDeptId]
                 );
                 const userId = insertUser.insertId;
 
                 const [insertProctor] = await conn.query(
                   `INSERT INTO proctors (user_id, full_name, normalized_name, designation, department, is_active, created_at)
-                   VALUES (?, ?, ?, 'Faculty Proctor', 'CSE', TRUE, CURRENT_TIMESTAMP) RETURNING id`,
-                  [userId, rawNameClean, normName]
+                   VALUES (?, ?, ?, 'Faculty Proctor', (SELECT code FROM departments WHERE id=?), TRUE, CURRENT_TIMESTAMP) RETURNING id`,
+                  [userId, rawNameClean, normName,targetDeptId]
                 );
                 finalProctorId = insertProctor.insertId;
 
@@ -180,12 +182,13 @@ async function commitUpload(req, res, next) {
             leetcode_username = EXCLUDED.leetcode_username,
             profile_link = EXCLUDED.profile_link,
             proctor_id = COALESCE(EXCLUDED.proctor_id, students.proctor_id),
-            department_id = COALESCE(EXCLUDED.department_id, students.department_id)
+            department_id = EXCLUDED.department_id WHERE students.department_id=EXCLUDED.department_id
            RETURNING id`,
           [student.roll_number, student.name, student.year_of_study, studentSection, student.placement_status, student.leetcode_username, student.profile_link, targetDeptId, student.sync_status, finalProctorId]
         );
 
-        const studentId = insertResult[0]?.id || (await conn.query('SELECT id FROM students WHERE roll_number = ?', [student.roll_number]))[0][0]?.id;
+        const studentId = insertResult[0]?.id;
+        if (!studentId) { failedCount++; continue; }
 
         if (studentId && existingStudent) {
           await idHistoryService.recordLeetcodeIdChange(conn, {

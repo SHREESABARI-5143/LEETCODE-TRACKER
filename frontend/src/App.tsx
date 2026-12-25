@@ -11,7 +11,7 @@ import ProtectedRoute from './components/auth/ProtectedRoute';
 import LoginPage from './pages/auth/LoginPage';
 
 // Admin
-import AdminDashboard from './pages/admin/AdminDashboard';
+import {CollegeOffice} from './pages/Platform';
 
 // HOD
 import HODDashboard from './pages/hod/HODDashboard';
@@ -84,20 +84,15 @@ export default function App() {
 
         {/* Admin */}
         <Route element={<ProtectedRoute allowedRoles={['admin']} />}>
-          <Route element={<AppShell />}>
-            <Route path="/admin"        element={<AdminDashboard />} />
-            <Route path="/admin/import" element={<ImportStudents />} />
-            <Route path="/admin/users"  element={<AdminDashboard />} />
-            <Route path="/admin/dept"   element={<AdminDashboard />} />
-            <Route path="/admin/student/:studentId" element={<StudentProfile />} />
-          </Route>
+          <Route path="/admin" element={<CollegeOffice/>}/>
+          <Route path="/admin/users" element={<CollegeOffice/>}/>
+          <Route path="/admin/dept" element={<CollegeOffice/>}/>
         </Route>
-
-        <Route element={<ProtectedRoute allowedRoles={["admin","hod","placement","proctor"]} />}>
+        <Route element={<ProtectedRoute allowedRoles={["hod","placement","proctor"]} />}>
           <Route element={<AppShell />}><Route path="/hod/reports" element={<Reports />} /></Route>
         </Route>
         {/* HOD */}
-        <Route element={<ProtectedRoute allowedRoles={['hod', 'admin']} />}>
+        <Route element={<ProtectedRoute allowedRoles={['hod']} />}>
           <Route element={<AppShell />}>
             <Route path="/hod"                     element={<HODDashboard />} />
             <Route path="/hod/year/:yearId"        element={<YearDashboard />} />

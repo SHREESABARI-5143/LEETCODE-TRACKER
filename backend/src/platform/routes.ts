@@ -140,7 +140,7 @@ router.post(
       const [[u]] = await q.query(
         'UPDATE ' +
           tenant.schema(c.id) +
-          ".users SET password_hash=?,is_active=true,session_version=session_version+1 WHERE email=? AND role='ADMIN' RETURNING id",
+          ".users SET password_hash=?,is_active=true,session_version=session_version+1 WHERE email=? AND role IN ('ADMIN','HOD','PLACEMENT','PROCTOR') AND NOT is_active AND password_hash='!' RETURNING id",
         [await password(pass), m.recipient],
       );
       check(u, 'Account unavailable');
@@ -148,7 +148,7 @@ router.post(
         "UPDATE public.ct_mail SET used_at=NOW() WHERE recipient=? AND college_id=? AND purpose='setup' AND used_at IS NULL",
         [m.recipient, c.id],
       );
-      await audit(q, c.id, m.recipient, 'Administrator password set');
+      await audit(q, c.id, m.recipient, 'Account password set');
       return { login: true, code: c.code };
     });
     if (result.login) return result;
@@ -405,17 +405,154 @@ router.post(
   ),
 );
 async function rankings(req) {
+  const dept = ['HOD', 'PROCTOR'].includes(req.user.role) ? req.user.department_id || -1 : 0;
   const [rows] = await db.query(
     `SELECT s.id,s.name,s.roll_number,s.year_of_study,d.name AS department,coalesce(l.total_solved,0) AS score,
     l.easy_solved,l.medium_solved,l.hard_solved,l.ranking,l.contest_rating FROM students s LEFT JOIN departments d ON d.id=s.department_id
-    LEFT JOIN leetcode_stats l ON l.student_id=s.id WHERE s.active AND (?::text='' OR d.name=?) AND (?::int=0 OR s.year_of_study=?)
+    LEFT JOIN leetcode_stats l ON l.student_id=s.id WHERE s.active AND (?::int=0 OR s.department_id=?) AND (?::text='' OR d.name=?) AND (?::int=0 OR s.year_of_study=?)
     ORDER BY score DESC,l.ranking ASC NULLS LAST,s.roll_number ASC LIMIT 100`,
-    [req.query.dept || '', req.query.dept || '', Number(req.query.year) || 0, Number(req.query.year) || 0],
+    [
+      dept,
+      dept,
+      req.query.dept || '',
+      req.query.dept || '',
+      Number(req.query.year) || 0,
+      Number(req.query.year) || 0,
+    ],
   );
-  const [depts] = await db.query('SELECT name FROM departments ORDER BY name');
+  const [depts] = await db.query('SELECT name FROM departments WHERE (?::int=0 OR id=?) ORDER BY name', [
+    dept,
+    dept,
+  ]);
   return { rows, depts };
 }
-router.get('/top', safe, wrap(rankings));
+const hod = (req, res, next) =>
+  req.user.role === 'HOD' && req.user.department_id ? next() : res.sendStatus(403);
+const localAccount = 'NOT EXISTS (SELECT 1 FROM public.ct_creators k WHERE k.email=lower(u.email))';
+router.get(
+  '/office',
+  safe,
+  admin,
+  wrap(async (req) => {
+    const [departments] = await db.query('SELECT id,name,code FROM departments ORDER BY name');
+    const [people] =
+      await db.query(`SELECT u.id,u.email,u.name,u.role,u.department_id,u.is_active,u.last_login_at,
+ u.password_hash='!' AS pending,d.name AS department FROM users u LEFT JOIN departments d ON d.id=u.department_id
+ WHERE u.role IN ('HOD','PLACEMENT','ADMIN','PROCTOR') AND ${localAccount} ORDER BY u.name`);
+    return {
+      departments,
+      people,
+      self: req.user.id,
+      mailReady: !!(process.env.RESEND_API_KEY && process.env.EMAIL_FROM),
+    };
+  }),
+);
+router.post(
+  '/office',
+  safe,
+  admin,
+  limit({ windowMs: 60000, max: 30, keyGenerator: (req) => String(req.college.id) + ':' + req.user.id, message: {error:'Please wait one minute before making more account changes.'} }),
+  wrap((req) =>
+    tx(async (q) => {
+      const d = req.body,
+        c = req.college;
+      if (d.action === 'department') {
+        await q.query('INSERT INTO departments(name,code) VALUES(?,?)', [
+          field(d.name, 100),
+          field(d.code, 10).toUpperCase(),
+        ]);
+        return;
+      }
+      const address = email(d.email);
+      const [[reserved]] = await q.query('SELECT 1 FROM public.ct_creators WHERE email=?', [address]);
+      check(!reserved, 'Protected account', 403);
+      const dept = async () => {
+        const [[unit]] = await q.query('SELECT id FROM departments WHERE id=?', [+d.department]);
+        check(unit, 'Choose an existing department');
+        return unit.id;
+      };
+      if (d.action === 'create') {
+        check(['HOD', 'PLACEMENT', 'PROCTOR'].includes(d.role), 'Choose a staff role');
+        const invited = !d.pass;
+        await q.query(
+          'INSERT INTO users(name,email,role,department_id,password_hash,is_active) VALUES(?,?,?,?,?,?)',
+          [
+            field(d.name, 100),
+            address,
+            d.role,
+            d.role !== 'PLACEMENT' ? await dept() : null,
+            invited ? '!' : await password(d.pass),
+            !invited,
+          ],
+        );
+        if (d.role === 'PROCTOR') {
+          await q.query(
+            `INSERT INTO proctors(user_id,full_name,normalized_name,department)
+            SELECT u.id,u.name,?,d.code FROM users u JOIN departments d ON u.department_id=d.id WHERE u.email=?`,
+            [require('../utils/nameNormalizer').normalizeProctorName(d.name.trim()), address],
+          );
+        }
+        if (!invited) return;
+      } else {
+        const [[u]] = await q.query(
+          `SELECT id,role,is_active,password_hash='!' AS pending FROM users u WHERE lower(u.email)=? AND ${localAccount} FOR UPDATE`,
+          [address],
+        );
+        check(u, 'No matching college account', 404);
+        check(u.id !== req.user.id, 'You cannot change your own access', 403);
+        if (d.action === 'terminate') {
+          const reason = field(d.reason, 300);
+          check(u.is_active || u.pending, 'Access already terminated');
+          await q.query(
+            "UPDATE users SET is_active=false,session_version=session_version+1,password_hash='!disabled' WHERE id=?",
+            [u.id],
+          );
+          await q.query(
+            "UPDATE public.ct_mail SET used_at=NOW() WHERE recipient=? AND college_id=? AND purpose='setup' AND used_at IS NULL",
+            [address, c.id],
+          );
+          if (u.role === 'PROCTOR')
+            await q.query('UPDATE proctors SET is_active=false WHERE user_id=?', [u.id]);
+          await audit(q, c.id, req.actor, 'Access terminated', reason, 'change', u.role + ' #' + u.id);
+          return;
+        }
+        if (d.action === 'assign') {
+          check(u.role === 'HOD' && (u.is_active || u.pending), 'Select an active or invited HOD');
+          await q.query('UPDATE users SET department_id=?,session_version=session_version+1 WHERE id=?', [
+            await dept(),
+            u.id,
+          ]);
+          return;
+        }
+        check(
+          d.action === 'resend' && u.pending && ['HOD', 'PLACEMENT', 'PROCTOR'].includes(u.role),
+          'No pending invitation',
+        );
+        await q.query(
+          "UPDATE public.ct_mail SET used_at=NOW() WHERE recipient=? AND college_id=? AND purpose='setup' AND used_at IS NULL",
+          [address, c.id],
+        );
+      }
+      await mail(
+        q,
+        c,
+        'CodeTrack staff invitation',
+        'Set your password to join your college workspace.',
+        'staff:' + crypto.randomUUID(),
+        'setup',
+        address,
+      );
+      await audit(q, c.id, req.actor, 'Staff invitation queued', '', 'action', address);
+    }),
+  ),
+);
+
+router.get(
+  '/top',
+  safe,
+  (req, res, next) => (req.user.role === 'ADMIN' ? res.sendStatus(403) : next()),
+  wrap(rankings),
+);
 router.get(
   '/colleges/:id/top',
   creator,
@@ -428,20 +565,21 @@ router.get(
 router.get(
   '/roster',
   account,
-  admin,
+  hod,
   wrap(async (req) => {
     check(access.allowed(req.college), 'Subscription required', 402);
     const [rows] = await db.query(
-      'SELECT s.id,s.name,s.roll_number,s.active,s.year_of_study,u.email FROM students s LEFT JOIN users u ON s.id=u.student_id ORDER BY s.roll_number',
+      'SELECT s.id,s.name,s.roll_number,s.active,s.year_of_study,u.email FROM students s LEFT JOIN users u ON s.id=u.student_id WHERE s.department_id=? ORDER BY s.roll_number',
+      [req.user.department_id],
     );
-    const [depts] = await db.query('SELECT id,name FROM departments');
+    const [depts] = await db.query('SELECT id,name FROM departments WHERE id=?', [req.user.department_id]);
     return { rows, depts };
   }),
 );
 router.post(
   '/roster',
   safe,
-  admin,
+  hod,
   wrap((req) =>
     tx(async (q) => {
       const d = req.body;
@@ -453,14 +591,14 @@ router.post(
         );
         const [[st]] = await q.query(
           'INSERT INTO students(name,roll_number,year_of_study,department_id,leetcode_username) VALUES(?,?,?,?,?) RETURNING id',
-          [field(d.name), field(d.roll, 30), +d.year, +d.department || null, field(d.handle)],
+          [field(d.name), field(d.roll, 30), +d.year, req.user.department_id, field(d.handle)],
         );
         id = st.id;
       }
-      const [[st]] = await q.query('UPDATE students SET active=? WHERE id=? RETURNING name', [
-        d.active !== false,
-        id,
-      ]);
+      const [[st]] = await q.query(
+        'UPDATE students SET active=? WHERE id=? AND department_id=? RETURNING name',
+        [d.active !== false, id, req.user.department_id],
+      );
       check(st, 'Unknown student');
       if (d.email)
         await q.query(

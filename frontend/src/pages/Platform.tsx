@@ -610,7 +610,7 @@ function Roster() {
       <div className="line">
         <h2>Student accounts</h2>
         <button onClick={() => set({})}>+ Add student</button>
-        <a href="/admin/import">Import roster ↗</a>
+        <a href="/hod/import">Import roster ↗</a>
       </div>
       {message && <p role="status">{message}</p>}
       {entry && (
@@ -653,7 +653,7 @@ function Roster() {
         rows={data.rows
           .filter((s: any) => (s.name + ' ' + s.roll_number).toLowerCase().includes(q.toLowerCase()))
           .map((s: any) => [
-            <a href={'/admin/student/' + s.id}>{s.name}</a>,
+            <a href={'/hod/student/' + s.id}>{s.name}</a>,
             s.roll_number,
             s.year_of_study,
             s.email || <button onClick={() => set(s)}>Create login</button>,
@@ -695,6 +695,8 @@ export default function Platform() {
   const creator = user?.role === 'super_admin';
   if (!isPublic && (!user || page.startsWith('/platform') !== creator))
     return <Navigate to={user ? '/' : '/login'} />;
+  if ((page === '/roster' && user?.role !== 'hod') || (page === '/top' && user?.role === 'admin'))
+    return <Navigate to="/" replace />;
   if (creator && !isPublic) return <Console />;
 
   return (
@@ -1465,6 +1467,326 @@ function Session({ id }: any) {
         ))}
         {data.total > 50 && <Pager offset={offset} total={data.total} size={50} go={go} />}
       </div>
+    </>
+  );
+}
+export function CollegeOffice() {
+  const { institution, logout, user } = useAuthStore();
+  const { pathname } = useLocation();
+  const pages: any[] = [
+    ['/admin', 'Overview', LayoutDashboard],
+    ['/admin/dept', 'Departments', Landmark],
+    ['/admin/users', 'Accounts', Users],
+    ['/subscription', 'Subscription', CreditCard],
+  ];
+  return (
+    <div className="ops">
+      <aside>
+        <Link className="brand" to="/admin">
+          <img alt="" src="/compass.svg" />
+          CodeTrack
+        </Link>
+        <div className="over">College administration</div>
+        <nav>
+          {pages.map(([path, title, Icon]) => (
+            <Link key={path} to={path} className={pathname === path ? 'selected' : ''}>
+              <Icon size={19} />
+              {title}
+            </Link>
+          ))}
+        </nav>
+        <footer>
+          <ShieldCheck size={19} />
+          College Admin
+          <button
+            title="Sign out"
+            onClick={async () => {
+              await logout();
+              location.assign('/login');
+            }}
+          >
+            <LogOut size={17} />
+          </button>
+        </footer>
+      </aside>
+      <div className="workspace">
+        <div className="bar">
+          <Landmark size={18} />
+          <b>{institution?.name}</b>
+          <time>{institution?.code}</time>
+          {user?.email}
+        </div>
+        <main key={pathname}>
+          <OfficePage page={pathname} />
+        </main>
+      </div>
+    </div>
+  );
+}
+function OfficePage({ page }: any) {
+  const { data, wait, reload } = useData('office');
+  const [action, set] = useState(''),
+    [target, pick] = useState<any>(),
+    [role, choose] = useState('HOD'),
+    [query, search] = useState(''),
+    [message, notify] = useState(''),
+    [send, byMail] = useState(true);
+  if (!data) return wait;
+  const { people, departments, mailReady } = data;
+  const heads = (d: any) =>
+    people.filter((p: any) => p.role === 'HOD' && p.department_id === d.id && p.is_active);
+  const vacant = departments.filter((d: any) => !heads(d).length);
+  const active = (role: string) => people.filter((p: any) => p.role === role && p.is_active).length;
+  const start = (key: string, p?: any) => {
+    notify('');
+    pick(p);
+    set(key);
+    window.scrollTo(0, 0);
+  };
+  const titles: any = {
+    create: 'Create staff account',
+    department: 'Create department',
+    assign: 'Assign department',
+    terminate: 'Terminate access',
+    resend: 'Resend invitation',
+  };
+  const submit = async (d: any) => {
+    await api('office', { ...d, action, email: target?.email || d.email });
+    notify(
+      action === 'resend' || (action === 'create' && !d.pass)
+        ? 'Invitation queued for email delivery.'
+        : action === 'terminate'
+          ? 'Access terminated. Existing sessions are invalid.'
+          : 'Saved successfully.',
+    );
+    set('');
+    pick(undefined);
+    reload();
+  };
+  const home = page === '/admin',
+    dept = page === '/admin/dept';
+  const rows = people.filter((p: any) =>
+    [p.name, p.email, p.department, p.role].join(' ').toLowerCase().includes(query.trim().toLowerCase()),
+  );
+  return (
+    <>
+      <Heading
+        title={home ? 'College administration' : dept ? 'Departments' : 'Account management'}
+        sub={
+          home
+            ? 'Set up departments, appoint heads and manage staff access.'
+            : dept
+              ? 'Each HOD manages students in their assigned department.'
+              : 'Manage staff and revoke college logins.'
+        }
+      >
+        <button className="btn gold" onClick={() => start(dept ? 'department' : 'create')}>
+          <Plus size={16} />
+          {dept ? 'Add department' : 'Add staff'}
+        </button>
+      </Heading>
+      {home && (
+        <Stats
+          items={[
+            ['Departments', departments.length, Landmark],
+            ['Active HODs', active('HOD'), Users],
+            ['Placement team', active('PLACEMENT'), GraduationCap],
+            ['Waiting for setup', people.filter((p: any) => p.pending).length, ClockIcon],
+          ]}
+        />
+      )}
+      {message && <b role="status">{message}</b>}
+      {action && (
+        <div className="ct">
+          <section>
+            <div className="line">
+              <h2>{titles[action]}</h2>
+              <button onClick={() => start('')}>Close</button>
+            </div>
+            {target && (
+              <p>
+                {target.name} · {target.email}
+              </p>
+            )}
+            {action === 'terminate' && (
+              <p>
+                Revokes this college login and its sessions. Records are retained. Enter the exact email for
+                any college account, including a student login.
+              </p>
+            )}
+            <Form key={action + target?.id} submit={submit} label={titles[action]}>
+              {action === 'department' && (
+                <>
+                  <Field name="name" label="Department name" maxLength={100} />
+                  <Field name="code" label="Department code" maxLength={10} />
+                </>
+              )}
+              {action === 'create' && (
+                <>
+                  <Field name="name" label="Full name" />
+                  <Field type="email" name="email" label="Work email" />
+                  <label>
+                    Role
+                    <select name="role" value={role} onChange={(e) => choose(e.target.value)}>
+                      <option value="HOD">Head of Department</option>
+                      <option value="PLACEMENT">Placement team</option>
+                      <option value="PROCTOR">Faculty proctor</option>
+                    </select>
+                  </label>
+                  {mailReady ? (
+                    <label>
+                      Setup method
+                      <select
+                        onChange={(e) => byMail(e.target.value === 'mail')}
+                        value={send ? 'mail' : 'manual'}
+                      >
+                        <option value="mail">Email a secure invitation</option>
+                        <option value="manual">Set a password</option>
+                      </select>
+                    </label>
+                  ) : (
+                    <p>
+                      Email delivery is not configured. Share credentials privately with the account holder.
+                    </p>
+                  )}
+                  {(!send || !mailReady) && (
+                    <Field
+                      name="pass"
+                      type="password"
+                      label="Unique password (14+ characters)"
+                      minLength={14}
+                      autoComplete="new-password"
+                    />
+                  )}
+                  <p>
+                    {role === 'PROCTOR'
+                      ? 'Supports students in the assigned department.'
+                      : role === 'HOD'
+                        ? 'Manages department rosters and proctors.'
+                        : 'Views college-wide performance and exports reports by department and year.'}
+                  </p>
+                </>
+              )}
+              {(action === 'assign' || (action === 'create' && role !== 'PLACEMENT')) && (
+                <label>
+                  Department
+                  <select required name="department" defaultValue={target?.department_id || ''}>
+                    <option value="">Choose a department</option>
+                    {departments.map((d: any) => (
+                      <option key={d.id} value={d.id}>
+                        {d.name}
+                      </option>
+                    ))}
+                  </select>
+                  {!departments.length && <Link to="/admin/dept">Create a department first →</Link>}
+                </label>
+              )}
+              {action === 'terminate' && (
+                <>
+                  {!target && <Field name="email" type="email" label="Account email" />}
+                  <Field name="reason" label="Reason for termination" />
+                </>
+              )}
+            </Form>
+          </section>
+        </div>
+      )}
+      {home ? (
+        <div className="split">
+          <div className="box">
+            <div className="flexline">
+              <h2>Departments without an active HOD</h2>
+              <Link to="/admin/dept">Departments →</Link>
+            </div>
+            {vacant.map((d: any) => (
+              <div className="row" key={d.id}>
+                <b>{d.code}</b> · {d.name}
+              </div>
+            ))}
+            {!departments.length ? (
+              <p>Create your first department to assign a head.</p>
+            ) : (
+              !vacant.length && <p>All departments have an active head.</p>
+            )}
+          </div>
+          <div className="box">
+            <h2>Access management</h2>
+            <div className="row">
+              <Link to="/admin/users">Manage accounts →</Link>
+              <p>Assign HODs and revoke access.</p>
+            </div>
+            <div className="row">
+              <button
+                onClick={() => {
+                  choose('PLACEMENT');
+                  start('create');
+                }}
+              >
+                Add placement officer →
+              </button>
+              <p>College, department and year reports</p>
+            </div>
+          </div>
+        </div>
+      ) : dept ? (
+        <div className="box">
+          <h2>Department directory</h2>
+          {departments.map((d: any) => (
+            <div key={d.id} className="pair">
+              <b>
+                {d.code} · {d.name}
+              </b>
+              <span>
+                {heads(d)
+                  .map((p: any) => p.name)
+                  .join(', ') || 'No active HOD'}
+              </span>
+            </div>
+          ))}
+          {!departments.length && <p>No departments yet.</p>}
+          <Link to="/admin/users">Manage HOD assignments →</Link>
+        </div>
+      ) : (
+        <div className="box">
+          <div className="filters">
+            <label>
+              <Search size={16} />
+              <input
+                placeholder="Search staff, role or department"
+                value={query}
+                onChange={(e) => search(e.target.value)}
+              />
+            </label>
+            <button className="btn" onClick={() => start('terminate')}>
+              Revoke by email
+            </button>
+          </div>
+          {rows.map((p: any) => (
+            <div className="row flexline" key={p.id}>
+              <div>
+                <b>{p.name}</b> · {p.role} {p.department} <small>{p.email}</small>
+              </div>
+              <span className={'badge ' + (p.is_active ? 'enabled' : p.pending ? 'pending' : 'cancelled')}>
+                {p.is_active ? 'Active' : p.pending ? 'Invited' : 'Inactive'}
+              </span>
+              <div className="filters">
+                {p.pending && mailReady && ['PLACEMENT', 'HOD', 'PROCTOR'].includes(p.role) && (
+                  <button onClick={() => start('resend', p)}>Resend</button>
+                )}
+                {p.role === 'HOD' && (p.is_active || p.pending) && (
+                  <button onClick={() => start('assign', p)}>Assign department</button>
+                )}
+                {p.id !== data.self && (p.is_active || p.pending) && (
+                  <button style={{ color: '#ae2542' }} onClick={() => start('terminate', p)}>
+                    Terminate
+                  </button>
+                )}
+              </div>
+            </div>
+          ))}
+          {!rows.length && <p>No matching staff.</p>}
+        </div>
+      )}
     </>
   );
 }
