@@ -524,7 +524,7 @@ function Top({ id }: any) {
   }, []);
   return (
     <section>
-      <h2>{college?.name} · Student leaderboard</h2>
+      <h2>{college?.name ? college.name + ' · Student leaderboard' : 'Top 100'}</h2>
       <p>Ranked by total problems solved. LeetCode rank breaks ties.</p>
       <div className="ct-grid">
         <input
@@ -698,6 +698,7 @@ export default function Platform() {
   if ((page === '/roster' && user?.role !== 'hod') || (page === '/top' && user?.role === 'admin'))
     return <Navigate to="/" replace />;
   if (creator && !isPublic) return <Console />;
+  if (page === '/top') return <div className="ct dashboard-ranking animate-fade-in"><Top /></div>;
 
   return (
     <div className="ct">
@@ -750,8 +751,6 @@ export default function Platform() {
               <p>Contact your college administrator to renew access.</p>
             </section>
           )
-        ) : page === '/top' ? (
-          <Top />
         ) : page === '/roster' ? (
           <Roster />
         ) : (

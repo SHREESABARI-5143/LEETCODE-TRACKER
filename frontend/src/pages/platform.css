@@ -228,3 +228,27 @@
     display: none;
   }
 }
+
+.ct.dashboard-ranking {
+  min-height: 0;
+  background: transparent;
+  color: var(--text-primary);
+}
+.ct.dashboard-ranking section {
+  border: 1px solid var(--border);
+  padding: 20px;
+  border-radius: 12px;
+}
+.ct.dashboard-ranking h2 {
+  font-size: 24px;
+  font-weight: 700;
+  letter-spacing: -0.5px;
+  margin: 0;
+}
+.ct.dashboard-ranking .ct-grid {
+  grid-template-columns: repeat(auto-fit, minmax(min(190px, 100%), 1fr));
+}
+.ct.dashboard-ranking .tag {
+  background: var(--accent-light);
+  color: #86580d;
+}

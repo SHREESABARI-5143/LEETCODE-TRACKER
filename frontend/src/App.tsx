@@ -77,10 +77,16 @@ export default function App() {
         style: { background: '#111827', color: '#f1f5f9', border: '1px solid #1f2937' },
       }} />
       <Routes>
-        {['/partner','/activate','/platform/*','/subscription','/subscription-result','/top','/roster'].map(path=><Route key={path} path={path} element={<Platform/>}/>)}
+        {['/partner','/activate','/platform/*','/subscription','/subscription-result','/roster'].map(path=><Route key={path} path={path} element={<Platform/>}/>)}
         {/* Public */}
         <Route path="/login" element={<LoginPage />} />
         <Route path="/" element={<RoleRedirect />} />
+
+        <Route element={<ProtectedRoute allowedRoles={['hod','placement','proctor','student']} />}>
+          <Route element={<AppShell />}>
+            <Route path="/top" element={<Platform />} />
+          </Route>
+        </Route>
 
         {/* Admin */}
         <Route element={<ProtectedRoute allowedRoles={['admin']} />}>

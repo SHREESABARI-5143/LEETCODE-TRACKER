@@ -24,7 +24,6 @@ const NAV_ITEMS: NavItem[] = [
   { label: 'Departments', path: '/admin/dept', icon: <ShieldCheck size={18}/>, roles: ['admin'] },
   { label: 'Subscription', path: '/subscription', icon: <ShieldCheck size={18}/>, roles: ['admin'] },
   {label:'Top 100',path:'/top',icon:<Trophy size={18}/>,roles:['hod','placement','proctor','student']},
-  {label:'Student accounts',path:'/roster',icon:<Users size={18}/>,roles:['hod']},
   // Admin & HOD Navigation
   { label: 'Dashboard',     path: '/hod',            icon: <LayoutDashboard size={18} />, roles: ['hod'] },
   { label: '1st Year',      path: '/hod/year/1',     icon: <BookOpen size={18} />,        roles: ['hod'] },
