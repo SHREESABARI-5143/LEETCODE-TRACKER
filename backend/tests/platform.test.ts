@@ -180,6 +180,26 @@ async function main() {
       { name, roll: '001', handle: 'test', year: 1, email: 'student@example.org', pass },
       hod,
     );
+    const exportPath = 'reports/daily/export?from=2025-12-31&to=2026-01-02';
+    await request(exportPath, null, token, 403);
+    await request('reports/daily/export?from=2026-02-30&to=2026-03-01', null, hod, 400);
+    await request('reports/daily/export?from=2026-03-01&to=2026-02-01', null, hod, 400);
+    await request(exportPath + '&dept=999', null, hod, 404);
+    await require('../src/platform/context').run(c.id, async () => {
+      await db.query(
+        "INSERT INTO daily_activity(student_id,activity_date,solved_count) VALUES(1,'2025-12-31',3),(1,'2026-01-01',0)",
+      );
+    });
+    const download = await fetch('http://127.0.0.1:' + server.address().port + '/api/' + exportPath, {
+      headers: { Authorization: 'Bearer ' + hod },
+    });
+    assert.equal(download.status, 200);
+    const workbook = new (require('exceljs').Workbook)();
+    await workbook.xlsx.load(Buffer.from(await download.arrayBuffer()));
+    const sheet = workbook.getWorksheet('Daily solves');
+    assert.equal(sheet.getCell('A2').value, name);
+    assert.deepEqual(sheet.getRow(1).values.slice(10), ['2025-12-31', '2026-01-01', '2026-01-02']);
+    assert.deepEqual(sheet.getRow(2).values.slice(8), [3, 2, 3, 0, 'N/A']);
     const student = (
       await request('auth/login', { email: 'student@example.org', password: pass, collegeCode: code })
     ).accessToken;

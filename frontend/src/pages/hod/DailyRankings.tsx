@@ -1,3 +1,4 @@
+import DailyExport from './DailyExport';
 import React, { useState, useEffect } from 'react';
 import { useNavigate } from 'react-router-dom';
 import { TrendingUp, RefreshCw } from 'lucide-react';
@@ -64,6 +65,7 @@ export default function DailyRankings() {
         </div>
       </div>
 
+      <DailyExport />
       <div className="grid grid-cols-1 md:grid-cols-2 xl:grid-cols-4 gap-5">
         {[1,2,3,4].map(y => {
           const yearData = performersByYear.find(p => p.year === y);

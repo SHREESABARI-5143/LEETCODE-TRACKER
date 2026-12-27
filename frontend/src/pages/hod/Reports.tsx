@@ -1,3 +1,4 @@
+import {DailyDownload} from './DailyExport';
 import { flushSync } from "react-dom";
 import { useUIStore } from "../../store/uiStore";
 import { useState, useEffect, useMemo } from "react";
@@ -291,6 +292,7 @@ function Dashboard({ data, role }: { data: Report; role: string }) {
           </p>
         </div>
         <nav>
+          <DailyDownload compact params={{from:start,to:end,dept,year,pid,section}} />
           <button onClick={() => window.print()}>
             <Printer />
             Print / PDF

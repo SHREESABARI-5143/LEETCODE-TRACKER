@@ -12,6 +12,7 @@ router.post("/dashboard/export", requireRole("ADMIN","PLACEMENT","HOD","PROCTOR"
 router.get('/overall', reportsController.getOverallReport);
 router.get('/year-wise', reportsController.getYearWiseReport);
 router.get('/department-comparison', requireRole('ADMIN', 'PLACEMENT'), reportsController.getDepartmentComparison);
+router.get('/daily/export', requireRole('HOD','PLACEMENT','PROCTOR'), require('../controllers/dailyExport'));
 router.get('/daily-performers', reportsController.getDailyPerformers);
 router.get('/export', reportsController.exportReportExcel);
 

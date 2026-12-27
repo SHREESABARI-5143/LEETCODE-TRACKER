@@ -111,6 +111,7 @@ export const authApi = {
 };
 
 export const reportsApi = {
+  dailyExcel: (params: Record<string,string>) => request('/api/reports/daily/export?' + new URLSearchParams(params)),
   dashboard: () => request('/api/reports/dashboard'),
   exportDashboardExcel: (payload: any) =>
     request('/api/reports/dashboard/export', {
