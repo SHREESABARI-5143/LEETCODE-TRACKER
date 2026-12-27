@@ -1047,264 +1047,276 @@ async function exportContestReport(req, res, next) {
       }
     });
 
-    const showProctorColumn = students.some(st => st.year_of_study !== 4);
-
-    // Build headers list
-    const headers = [
-      'S.No',
-      'Register No',
-      'Name',
-      'LeetCode ID',
-      'Year'
-    ];
-    if (showProctorColumn) {
-      headers.push('Proctor');
-    }
-    headers.push(
-      'Contest Attended',
-      'Contest Rank',
-      'No of Problems Solved in Contest',
-      'Contest Easy Solved',
-      'Contest Medium Solved',
-      'Contest Hard Solved'
-    );
-
-    // Add Q1..Q4 headers
-    items.forEach((it, qIdx) => {
-      const qTitle = it.resolved_title || it.input_title || `Question ${qIdx + 1}`;
-      headers.push(`Q${qIdx + 1}: ${qTitle}`);
-    });
-
-    headers.push(
-      'Contest Rating',
-      'Global Ranking',
-      'Total No of Problems Solved',
-      'No of Easy',
-      'No of Medium',
-      'No of Hard'
-    );
-
-    let totalAttendedCount = 0;
-    let totalNotAttendedCount = 0;
-
-    const dataRows = students.map((st, idx) => {
-      let solvedCount = 0;
-      let contestEasySolved = 0;
-      let contestMediumSolved = 0;
-      let contestHardSolved = 0;
-
-      const itemSolvedMap = {};
-
-      items.forEach((it, qIdx) => {
-        const isSolved = Boolean(statusMap.get(`${st.id}_${it.id}`));
-        if (isSolved) {
-          solvedCount++;
-          const diff = (it.difficulty || '').toLowerCase();
-          if (diff === 'easy') contestEasySolved++;
-          else if (diff === 'medium') contestMediumSolved++;
-          else if (diff === 'hard') contestHardSolved++;
-        }
-        const qTitle = it.resolved_title || it.input_title || `Question ${qIdx + 1}`;
-        itemSolvedMap[`Q${qIdx + 1}: ${qTitle}`] = isSolved ? 1 : 0;
-      });
-
-      const result = verified.get(st.id);
-      const unknownItems = !result || result.solves !== solvedCount || !items.some(it=>statusMap.has(`${st.id}_${it.id}`));
-      if (unknownItems) for (const key of Object.keys(itemSolvedMap)) itemSolvedMap[key]='—';
-      solvedCount = result?.solves ?? solvedCount;
-      if (result?.attended) {
-        totalAttendedCount++;
-      } else if (result) {
-        totalNotAttendedCount++;
-      }
-
-      const rowObj = {
-        'S.No': idx + 1,
-        'Register No': st.roll_number,
-        'Name': st.name,
-        'LeetCode ID': st.leetcode_username,
-        'Year': `Year ${st.year_of_study}`,
-      };
-
-      if (showProctorColumn) {
-        rowObj['Proctor'] = st.year_of_study === 4 ? 'N/A' : (st.proctor_name || 'Unassigned');
-      }
-
-      const cRank = result?.contest_rank || exportRankMap.get(st.id);
-      rowObj['Contest Attended'] = !result ? 'Unavailable' : result.attended ? 'Yes' : 'No';
-      rowObj['Contest Rank'] = (result?.attended && cRank) ? Number(cRank) : '-';
-      rowObj['No of Problems Solved in Contest'] = result ? Number(solvedCount) : '—';
-      rowObj['Contest Easy Solved'] = unknownItems ? '—' : Number(contestEasySolved);
-      rowObj['Contest Medium Solved'] = unknownItems ? '—' : Number(contestMediumSolved);
-      rowObj['Contest Hard Solved'] = unknownItems ? '—' : Number(contestHardSolved);
-
-      Object.assign(rowObj, itemSolvedMap);
-
-      rowObj['Contest Rating'] = st.contest_rating != null ? Math.round(Number(st.contest_rating)) : 0;
-      rowObj['Global Ranking'] = (st.contest_global_rank || st.ranking) ? Number(st.contest_global_rank || st.ranking) : '-';
-      rowObj['Total No of Problems Solved'] = Number(st.total_solved) || 0;
-      rowObj['No of Easy'] = Number(st.easy_solved) || 0;
-      rowObj['No of Medium'] = Number(st.medium_solved) || 0;
-      rowObj['No of Hard'] = Number(st.hard_solved) || 0;
-
-      return rowObj;
-    });
-
-    // Create ExcelJS Workbook
     const ExcelJS = require('exceljs');
     const workbook = new ExcelJS.Workbook();
-    const worksheet = workbook.addWorksheet('Contest Report');
-
-    // Add Header Row
-    const headerRow = worksheet.addRow(headers);
-    headerRow.height = 36;
-    headerRow.font = { name: 'Segoe UI', size: 10, bold: true, color: { argb: 'FF1F2933' } };
-    headerRow.fill = { type: 'pattern', pattern: 'solid', fgColor: { argb: 'FFF0F4F8' } };
-
-    headerRow.eachCell((cell) => {
-      cell.alignment = { horizontal: 'center', vertical: 'middle', wrapText: true };
-      cell.border = {
-        top: { style: 'thin', color: { argb: 'FFCBD5E1' } },
-        left: { style: 'thin', color: { argb: 'FFCBD5E1' } },
-        bottom: { style: 'medium', color: { argb: 'FF94A3B8' } },
-        right: { style: 'thin', color: { argb: 'FFCBD5E1' } }
-      };
-    });
-
-    // Add Data Rows
-    dataRows.forEach((rowObj) => {
-      const rowValues = headers.map(h => rowObj[h] !== undefined ? rowObj[h] : '');
-      const row = worksheet.addRow(rowValues);
-      row.height = 24;
-
-      row.eachCell((cell, colNumber) => {
-        const colHeader = headers[colNumber - 1] || '';
-
-        // Base cell style
-        cell.alignment = { horizontal: 'center', vertical: 'middle', wrapText: true };
-        cell.font = { name: 'Segoe UI', size: 10, color: { argb: 'FF334155' } };
-        cell.border = {
-          top: { style: 'thin', color: { argb: 'FFE2E8F0' } },
-          left: { style: 'thin', color: { argb: 'FFE2E8F0' } },
-          bottom: { style: 'thin', color: { argb: 'FFE2E8F0' } },
-          right: { style: 'thin', color: { argb: 'FFE2E8F0' } }
-        };
-
-        // Number formatting: numbers must remain pure numbers, not text
-        if (typeof cell.value === 'number') {
-          cell.numFmt = (colHeader === 'S.No' || /^Q\d+:/i.test(colHeader)) ? '0' : '#,##0';
-        }
-
-        // 1. Contest Attended Column: Light Green for 'Yes', Light Red for 'No'
-        if (colHeader === 'Contest Attended') {
-          if (cell.value === 'Yes') {
-            cell.fill = { type: 'pattern', pattern: 'solid', fgColor: { argb: 'FFDCFCE7' } };
-            cell.font = { name: 'Segoe UI', size: 10, bold: true, color: { argb: 'FF166534' } };
-          } else {
-            cell.fill = { type: 'pattern', pattern: 'solid', fgColor: { argb: 'FFFEE2E2' } };
-            cell.font = { name: 'Segoe UI', size: 10, bold: true, color: { argb: 'FF991B1B' } };
-          }
-        }
-
-        // 2. No of Problems Solved in Contest Column: Light Green for > 0, Light Red for 0
-        else if (colHeader === 'No of Problems Solved in Contest') {
-          const numVal = Number(cell.value);
-          if (numVal > 0) {
-            cell.fill = { type: 'pattern', pattern: 'solid', fgColor: { argb: 'FFDCFCE7' } };
-            cell.font = { name: 'Segoe UI', size: 10, bold: true, color: { argb: 'FF166534' } };
-          } else {
-            cell.fill = { type: 'pattern', pattern: 'solid', fgColor: { argb: 'FFFEE2E2' } };
-            cell.font = { name: 'Segoe UI', size: 10, bold: true, color: { argb: 'FF991B1B' } };
-          }
-        }
-
-        // 3. Question Columns (Q1: ..., Q2: ..., etc.): Light Green for 1, Light Red for 0
-        else if (/^Q\d+:/i.test(colHeader)) {
-          if (Number(cell.value) === 1) {
-            cell.fill = { type: 'pattern', pattern: 'solid', fgColor: { argb: 'FFDCFCE7' } };
-            cell.font = { name: 'Segoe UI', size: 10, bold: true, color: { argb: 'FF166534' } };
-          } else {
-            cell.fill = { type: 'pattern', pattern: 'solid', fgColor: { argb: 'FFFEE2E2' } };
-            cell.font = { name: 'Segoe UI', size: 10, color: { argb: 'FF991B1B' } };
-          }
-        }
+    const yearNames = ['1st Year', '2nd Year', '3rd Year', '4th Year'];
+    if (isAllYears) {
+      yearNames.forEach((name, index) => {
+        const year = index + 1;
+        addYearSheet(name, year, students.filter(st => Number(st.year_of_study) === year));
       });
-    });
-
-    // Enable Excel AutoFilter dropdowns across all header columns
-    if (dataRows.length > 0) {
-      worksheet.autoFilter = {
-        from: { row: 1, column: 1 },
-        to: { row: dataRows.length + 1, column: headers.length }
-      };
+    } else {
+      addYearSheet('Contest Report', yearNum, students);
     }
 
-    // Add Spacer Row
-    worksheet.addRow([]);
+    function addYearSheet(sheetName, year, students) {
+      const showProctorColumn = year !== 4;
 
-    // Add Summary Rows
-    const summaryRowsData = [
-      { label: 'Total No of Students', value: Number(students.length), color: 'FFE2E8F0', textColor: 'FF1E293B' },
-      { label: 'No of Students Attended', value: Number(totalAttendedCount), color: 'FFDCFCE7', textColor: 'FF166534' },
-      { label: 'No of Students Not Attended', value: Number(totalNotAttendedCount), color: 'FFFEE2E2', textColor: 'FF991B1B' }
-    ];
-
-    summaryRowsData.forEach((sData) => {
-      const summaryValues = new Array(headers.length).fill('');
-      summaryValues[1] = sData.label; // In Register No column
-      summaryValues[2] = sData.value; // Value in Name column
-
-      const sRow = worksheet.addRow(summaryValues);
-      sRow.height = 26;
-
-      const labelCell = sRow.getCell(2);
-      const valCell = sRow.getCell(3);
-
-      labelCell.value = sData.label;
-      labelCell.font = { name: 'Segoe UI', size: 10, bold: true, color: { argb: sData.textColor } };
-      labelCell.alignment = { horizontal: 'center', vertical: 'middle' };
-      labelCell.fill = { type: 'pattern', pattern: 'solid', fgColor: { argb: sData.color } };
-      labelCell.border = {
-        top: { style: 'thin', color: { argb: 'FFCBD5E1' } },
-        left: { style: 'thin', color: { argb: 'FFCBD5E1' } },
-        bottom: { style: 'thin', color: { argb: 'FFCBD5E1' } },
-        right: { style: 'thin', color: { argb: 'FFCBD5E1' } }
-      };
-
-      valCell.value = sData.value;
-      if (typeof sData.value === 'number') {
-        valCell.numFmt = '#,##0';
+      // Build headers list
+      const headers = [
+        'S.No',
+        'Register No',
+        'Name',
+        'LeetCode ID',
+        'Year'
+      ];
+      if (showProctorColumn) {
+        headers.push('Proctor');
       }
-      valCell.font = { name: 'Segoe UI', size: 11, bold: true, color: { argb: sData.textColor } };
-      valCell.alignment = { horizontal: 'center', vertical: 'middle' };
-      valCell.fill = { type: 'pattern', pattern: 'solid', fgColor: { argb: sData.color } };
-      valCell.border = {
-        top: { style: 'thin', color: { argb: 'FFCBD5E1' } },
-        left: { style: 'thin', color: { argb: 'FFCBD5E1' } },
-        bottom: { style: 'thin', color: { argb: 'FFCBD5E1' } },
-        right: { style: 'thin', color: { argb: 'FFCBD5E1' } }
-      };
-    });
+      headers.push(
+        'Contest Attended',
+        'Contest Rank',
+        'No of Problems Solved in Contest',
+        'Contest Easy Solved',
+        'Contest Medium Solved',
+        'Contest Hard Solved'
+      );
 
-    // Adjust Column Widths
-    worksheet.columns.forEach((col, idx) => {
-      const headerText = headers[idx] || '';
+      // Add Q1..Q4 headers
+      items.forEach((it, qIdx) => {
+        const qTitle = it.resolved_title || it.input_title || `Question ${qIdx + 1}`;
+        headers.push(`Q${qIdx + 1}: ${qTitle}`);
+      });
 
-      // If header is Q1: ..., Q2: ..., wrap & limit width to 18
-      if (/^Q\d+:/i.test(headerText)) {
-        col.width = 18;
-      } else {
-        let maxLen = headerText.length;
-        dataRows.forEach(rowObj => {
-          const val = rowObj[headerText];
-          if (val !== null && val !== undefined) {
-            const len = String(val).length;
-            if (len > maxLen) maxLen = len;
+      headers.push(
+        'Contest Rating',
+        'Global Ranking',
+        'Total No of Problems Solved',
+        'No of Easy',
+        'No of Medium',
+        'No of Hard'
+      );
+
+      let totalAttendedCount = 0;
+      let totalNotAttendedCount = 0;
+
+      const dataRows = students.map((st, idx) => {
+        let solvedCount = 0;
+        let contestEasySolved = 0;
+        let contestMediumSolved = 0;
+        let contestHardSolved = 0;
+
+        const itemSolvedMap = {};
+
+        items.forEach((it, qIdx) => {
+          const isSolved = Boolean(statusMap.get(`${st.id}_${it.id}`));
+          if (isSolved) {
+            solvedCount++;
+            const diff = (it.difficulty || '').toLowerCase();
+            if (diff === 'easy') contestEasySolved++;
+            else if (diff === 'medium') contestMediumSolved++;
+            else if (diff === 'hard') contestHardSolved++;
+          }
+          const qTitle = it.resolved_title || it.input_title || `Question ${qIdx + 1}`;
+          itemSolvedMap[`Q${qIdx + 1}: ${qTitle}`] = isSolved ? 1 : 0;
+        });
+
+        const result = verified.get(st.id);
+        const unknownItems = !result || result.solves !== solvedCount || !items.some(it=>statusMap.has(`${st.id}_${it.id}`));
+        if (unknownItems) for (const key of Object.keys(itemSolvedMap)) itemSolvedMap[key]='—';
+        solvedCount = result?.solves ?? solvedCount;
+        if (result?.attended) {
+          totalAttendedCount++;
+        } else if (result) {
+          totalNotAttendedCount++;
+        }
+
+        const rowObj = {
+          'S.No': idx + 1,
+          'Register No': st.roll_number,
+          'Name': st.name,
+          'LeetCode ID': st.leetcode_username,
+          'Year': `Year ${st.year_of_study}`,
+        };
+
+        if (showProctorColumn) {
+          rowObj['Proctor'] = st.year_of_study === 4 ? 'N/A' : (st.proctor_name || 'Unassigned');
+        }
+
+        const cRank = result?.contest_rank || exportRankMap.get(st.id);
+        rowObj['Contest Attended'] = !result ? 'Unavailable' : result.attended ? 'Yes' : 'No';
+        rowObj['Contest Rank'] = (result?.attended && cRank) ? Number(cRank) : '-';
+        rowObj['No of Problems Solved in Contest'] = result ? Number(solvedCount) : '—';
+        rowObj['Contest Easy Solved'] = unknownItems ? '—' : Number(contestEasySolved);
+        rowObj['Contest Medium Solved'] = unknownItems ? '—' : Number(contestMediumSolved);
+        rowObj['Contest Hard Solved'] = unknownItems ? '—' : Number(contestHardSolved);
+
+        Object.assign(rowObj, itemSolvedMap);
+
+        rowObj['Contest Rating'] = st.contest_rating != null ? Math.round(Number(st.contest_rating)) : 0;
+        rowObj['Global Ranking'] = (st.contest_global_rank || st.ranking) ? Number(st.contest_global_rank || st.ranking) : '-';
+        rowObj['Total No of Problems Solved'] = Number(st.total_solved) || 0;
+        rowObj['No of Easy'] = Number(st.easy_solved) || 0;
+        rowObj['No of Medium'] = Number(st.medium_solved) || 0;
+        rowObj['No of Hard'] = Number(st.hard_solved) || 0;
+
+        return rowObj;
+      });
+
+      // Add the cohort worksheet
+      const worksheet = workbook.addWorksheet(sheetName);
+
+      // Add Header Row
+      const headerRow = worksheet.addRow(headers);
+      headerRow.height = 36;
+      headerRow.font = { name: 'Segoe UI', size: 10, bold: true, color: { argb: 'FF1F2933' } };
+      headerRow.fill = { type: 'pattern', pattern: 'solid', fgColor: { argb: 'FFF0F4F8' } };
+
+      headerRow.eachCell((cell) => {
+        cell.alignment = { horizontal: 'center', vertical: 'middle', wrapText: true };
+        cell.border = {
+          top: { style: 'thin', color: { argb: 'FFCBD5E1' } },
+          left: { style: 'thin', color: { argb: 'FFCBD5E1' } },
+          bottom: { style: 'medium', color: { argb: 'FF94A3B8' } },
+          right: { style: 'thin', color: { argb: 'FFCBD5E1' } }
+        };
+      });
+
+      // Add Data Rows
+      dataRows.forEach((rowObj) => {
+        const rowValues = headers.map(h => rowObj[h] !== undefined ? rowObj[h] : '');
+        const row = worksheet.addRow(rowValues);
+        row.height = 24;
+
+        row.eachCell((cell, colNumber) => {
+          const colHeader = headers[colNumber - 1] || '';
+
+          // Base cell style
+          cell.alignment = { horizontal: 'center', vertical: 'middle', wrapText: true };
+          cell.font = { name: 'Segoe UI', size: 10, color: { argb: 'FF334155' } };
+          cell.border = {
+            top: { style: 'thin', color: { argb: 'FFE2E8F0' } },
+            left: { style: 'thin', color: { argb: 'FFE2E8F0' } },
+            bottom: { style: 'thin', color: { argb: 'FFE2E8F0' } },
+            right: { style: 'thin', color: { argb: 'FFE2E8F0' } }
+          };
+
+          // Number formatting: numbers must remain pure numbers, not text
+          if (typeof cell.value === 'number') {
+            cell.numFmt = (colHeader === 'S.No' || /^Q\d+:/i.test(colHeader)) ? '0' : '#,##0';
+          }
+
+          // 1. Contest Attended Column: Light Green for 'Yes', Light Red for 'No'
+          if (colHeader === 'Contest Attended') {
+            if (cell.value === 'Yes') {
+              cell.fill = { type: 'pattern', pattern: 'solid', fgColor: { argb: 'FFDCFCE7' } };
+              cell.font = { name: 'Segoe UI', size: 10, bold: true, color: { argb: 'FF166534' } };
+            } else {
+              cell.fill = { type: 'pattern', pattern: 'solid', fgColor: { argb: 'FFFEE2E2' } };
+              cell.font = { name: 'Segoe UI', size: 10, bold: true, color: { argb: 'FF991B1B' } };
+            }
+          }
+
+          // 2. No of Problems Solved in Contest Column: Light Green for > 0, Light Red for 0
+          else if (colHeader === 'No of Problems Solved in Contest') {
+            const numVal = Number(cell.value);
+            if (numVal > 0) {
+              cell.fill = { type: 'pattern', pattern: 'solid', fgColor: { argb: 'FFDCFCE7' } };
+              cell.font = { name: 'Segoe UI', size: 10, bold: true, color: { argb: 'FF166534' } };
+            } else {
+              cell.fill = { type: 'pattern', pattern: 'solid', fgColor: { argb: 'FFFEE2E2' } };
+              cell.font = { name: 'Segoe UI', size: 10, bold: true, color: { argb: 'FF991B1B' } };
+            }
+          }
+
+          // 3. Question Columns (Q1: ..., Q2: ..., etc.): Light Green for 1, Light Red for 0
+          else if (/^Q\d+:/i.test(colHeader)) {
+            if (Number(cell.value) === 1) {
+              cell.fill = { type: 'pattern', pattern: 'solid', fgColor: { argb: 'FFDCFCE7' } };
+              cell.font = { name: 'Segoe UI', size: 10, bold: true, color: { argb: 'FF166534' } };
+            } else {
+              cell.fill = { type: 'pattern', pattern: 'solid', fgColor: { argb: 'FFFEE2E2' } };
+              cell.font = { name: 'Segoe UI', size: 10, color: { argb: 'FF991B1B' } };
+            }
           }
         });
-        col.width = Math.min(Math.max(maxLen + 4, 12), 30);
+      });
+
+      // Enable Excel AutoFilter dropdowns across all header columns
+      if (dataRows.length > 0) {
+        worksheet.autoFilter = {
+          from: { row: 1, column: 1 },
+          to: { row: dataRows.length + 1, column: headers.length }
+        };
       }
-    });
+
+      // Add Spacer Row
+      worksheet.addRow([]);
+
+      // Add Summary Rows
+      const summaryRowsData = [
+        { label: 'Total No of Students', value: Number(students.length), color: 'FFE2E8F0', textColor: 'FF1E293B' },
+        { label: 'No of Students Attended', value: Number(totalAttendedCount), color: 'FFDCFCE7', textColor: 'FF166534' },
+        { label: 'No of Students Not Attended', value: Number(totalNotAttendedCount), color: 'FFFEE2E2', textColor: 'FF991B1B' }
+      ];
+
+      summaryRowsData.forEach((sData) => {
+        const summaryValues = new Array(headers.length).fill('');
+        summaryValues[1] = sData.label; // In Register No column
+        summaryValues[2] = sData.value; // Value in Name column
+
+        const sRow = worksheet.addRow(summaryValues);
+        sRow.height = 26;
+
+        const labelCell = sRow.getCell(2);
+        const valCell = sRow.getCell(3);
+
+        labelCell.value = sData.label;
+        labelCell.font = { name: 'Segoe UI', size: 10, bold: true, color: { argb: sData.textColor } };
+        labelCell.alignment = { horizontal: 'center', vertical: 'middle' };
+        labelCell.fill = { type: 'pattern', pattern: 'solid', fgColor: { argb: sData.color } };
+        labelCell.border = {
+          top: { style: 'thin', color: { argb: 'FFCBD5E1' } },
+          left: { style: 'thin', color: { argb: 'FFCBD5E1' } },
+          bottom: { style: 'thin', color: { argb: 'FFCBD5E1' } },
+          right: { style: 'thin', color: { argb: 'FFCBD5E1' } }
+        };
+
+        valCell.value = sData.value;
+        if (typeof sData.value === 'number') {
+          valCell.numFmt = '#,##0';
+        }
+        valCell.font = { name: 'Segoe UI', size: 11, bold: true, color: { argb: sData.textColor } };
+        valCell.alignment = { horizontal: 'center', vertical: 'middle' };
+        valCell.fill = { type: 'pattern', pattern: 'solid', fgColor: { argb: sData.color } };
+        valCell.border = {
+          top: { style: 'thin', color: { argb: 'FFCBD5E1' } },
+          left: { style: 'thin', color: { argb: 'FFCBD5E1' } },
+          bottom: { style: 'thin', color: { argb: 'FFCBD5E1' } },
+          right: { style: 'thin', color: { argb: 'FFCBD5E1' } }
+        };
+      });
+
+      // Adjust Column Widths
+      worksheet.columns.forEach((col, idx) => {
+        const headerText = headers[idx] || '';
+
+        // If header is Q1: ..., Q2: ..., wrap & limit width to 18
+        if (/^Q\d+:/i.test(headerText)) {
+          col.width = 18;
+        } else {
+          let maxLen = headerText.length;
+          dataRows.forEach(rowObj => {
+            const val = rowObj[headerText];
+            if (val !== null && val !== undefined) {
+              const len = String(val).length;
+              if (len > maxLen) maxLen = len;
+            }
+          });
+          col.width = Math.min(Math.max(maxLen + 4, 12), 30);
+        }
+      });
+    }
 
     const buffer = await workbook.xlsx.writeBuffer();
 
