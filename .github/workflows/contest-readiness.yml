@@ -16,9 +16,31 @@ permissions: {}
 jobs:
   check:
     runs-on: ubuntu-latest
-    timeout-minutes: 4
+    timeout-minutes: 5
     steps:
       - name: Verify database readiness for contest processing
         run: |
-          set -eo pipefail
-          curl -fsS --max-time 100 --retry 1 https://codetrackapp.onrender.com/healthz | jq -e '.ok == true'
+          set -euo pipefail
+          deadline=$((SECONDS + 240))
+          attempt=0
+          while (( SECONDS < deadline )); do
+            attempt=$((attempt + 1))
+            left=$((deadline - SECONDS))
+            (( left > 0 )) || break
+            code=$(curl --silent --show-error --connect-timeout 10 \
+              --max-time "$((left < 60 ? left : 60))" --output "$RUNNER_TEMP/ready.json" \
+              --write-out '%{http_code}' https://codetrackapp.onrender.com/healthz) || code=000
+            echo "Attempt $attempt at ${SECONDS}s returned HTTP $code"
+            if [[ "$code" == 200 ]] && jq -e '.ok == true' "$RUNNER_TEMP/ready.json" >/dev/null 2>&1; then
+              exit 0
+            fi
+            case "$code" in
+              000|200|408|429|5??) ;;
+              *) echo "::error::Unexpected HTTP $code from CodeTrack"; exit 1 ;;
+            esac
+            left=$((deadline - SECONDS))
+            (( left > 0 )) || break
+            sleep "$((left < 15 ? left : 15))"
+          done
+          echo "::error::CodeTrack did not confirm database readiness in four minutes. Last HTTP status $code."
+          exit 1
