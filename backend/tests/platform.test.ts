@@ -240,6 +240,40 @@ async function main() {
         [school.name],
       );
       await db.query('INSERT INTO leetcode_stats(student_id,total_solved) SELECT id,id FROM students');
+      const yesterday = new Date(Date.now() - 86400000).toISOString().slice(0, 10);
+      await db.query(
+        "UPDATE leetcode_stats SET baseline_cycle=?, daily_start_total=total_solved-1,last_fetch_status='OK'",
+        [yesterday],
+      );
+      const { recoverDaily } = require('../src/jobs/cronSync');
+      await db.query(
+        'ALTER TABLE daily_activity ADD CONSTRAINT test_failure CHECK (solved_count<>1) NOT VALID',
+      );
+      await assert.rejects(recoverDaily(), /test_failure/);
+      assert.equal(
+        (await db.query('SELECT * FROM leetcode_stats WHERE baseline_cycle=?', [yesterday]))[0].length,
+        106,
+      );
+      assert.equal(
+        (await db.query('SELECT * FROM ranking_snapshots WHERE snapshot_date=?', [yesterday]))[0].length,
+        0,
+      );
+      await db.query('ALTER TABLE daily_activity DROP CONSTRAINT test_failure');
+      await recoverDaily();
+      await recoverDaily();
+      assert.equal(
+        (
+          await db.query('SELECT * FROM daily_activity WHERE activity_date=? AND solved_count=1', [yesterday])
+        )[0].length,
+        106,
+      );
+      assert.equal(
+        (await db.query('SELECT * FROM ranking_snapshots WHERE snapshot_date=?', [yesterday]))[0].length,
+        106,
+      );
+      const repeated = await require('../src/services/inactivityAlertService').evaluate3DayInactivityAlerts();
+      assert.equal(repeated.alertsGenerated, 0);
+      assert.equal(repeated.skippedDeduplicated, 106);
     });
   }
   await Promise.all(
@@ -262,6 +296,26 @@ async function main() {
       await request('v1/departments', null, school.token);
     }),
   );
+  const engine = require('../src/services/syncEngine');
+  const batches = [];
+  const original = engine.executeBatchSync;
+  try {
+    engine.executeBatchSync = async (rows) => {
+      batches.push(rows.length);
+      return { successful: rows.length, failed: 0, total: rows.length };
+    };
+    await require('../src/jobs/cronSync').runScheduledSync(true);
+    assert.deepEqual(batches, [106, 106]);
+    for (const school of accounts) {
+      await require('../src/platform/context').run(school.id, () =>
+        db.query('UPDATE students SET last_synced_at=NOW()'),
+      );
+    }
+    await require('../src/jobs/cronSync').runScheduledSync(true);
+    assert.deepEqual(batches, [106, 106]);
+  } finally {
+    engine.executeBatchSync = original;
+  }
   const a = accounts[0];
   await db.query("UPDATE ct_colleges SET expires_at=NOW()-interval '1 hour' WHERE id=?", [a.id]);
   await api('office', null, a.token, 402);

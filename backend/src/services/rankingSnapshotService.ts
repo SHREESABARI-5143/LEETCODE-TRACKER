@@ -4,10 +4,10 @@ const pool = require('../config/db');
  * Captures real snapshot of students' solved counts and ranking for today.
  * Triggered automatically after sync cycles.
  */
-async function captureDailySnapshot(departmentId = null, closing = false) {
+async function captureDailySnapshot(departmentId = null, closing = false, db = pool) {
   // Never label the previous cycle's closing totals as today's observations.
   const date = new Date(Date.now() - (closing ? 86400000 : 0)).toISOString().slice(0, 10);
-  const [rows] = await pool.query(`
+  const [rows] = await db.query(`
     INSERT INTO ranking_snapshots
       (student_id,snapshot_date,ranking,total_solved,easy_solved,medium_solved,hard_solved)
     SELECT s.id, CAST(? AS DATE), ls.ranking, ls.total_solved, ls.easy_solved, ls.medium_solved, ls.hard_solved

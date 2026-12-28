@@ -14,11 +14,20 @@ const PORT = process.env.PORT || 5000;
 
 async function startServer() {
   try {
-    // Execute idempotent PostgreSQL migrations on startup
-    await pool.runMigrations();
-    const tenant=require('./platform/context');
-    const [campuses]=await pool.query('SELECT id FROM public.ct_colleges WHERE id>1 AND start_at IS NOT NULL');
-    for(const campus of campuses) await tenant.run(campus.id,()=>pool.runMigrations());
+    const tenant = require('./platform/context');
+    // A sleeping database can take several seconds to accept the first connection.
+    for (let attempt = 1; ; attempt++) {
+      try {
+        await pool.runMigrations();
+        const [campuses] = await pool.query('SELECT id FROM public.ct_colleges WHERE id>1 AND start_at IS NOT NULL');
+        for (const campus of campuses) await tenant.run(campus.id, () => pool.runMigrations());
+        break;
+      } catch (err) {
+        if (attempt >= 3 || !/^(08|57P0|53300|40P01|ECONN|ETIMEDOUT|EAI_AGAIN)|timeout/i.test(String(err.code || err.message))) throw err;
+        console.warn('[Startup] Database unavailable, retrying', attempt);
+        await new Promise(resolve => setTimeout(resolve, 3000 * attempt));
+      }
+    }
     const notify=()=>require('./platform/billing').lifecycle().catch(()=>console.warn('Notification job failed'));
     require('node-cron').schedule('* * * * *',notify); void notify();
     console.log('[Server] PostgreSQL database schema verified & ready.');
@@ -34,24 +43,9 @@ async function startServer() {
       }
     }
 
-    // Ensure daily cycle baselines and rolling stats are up to date with active 5:30 AM IST cycle
-    try {
-      const baselineService = require('./services/baselineService');
-      const leetcodeService = require('./services/leetcodeService');
-      const currentCycle = leetcodeService.getCurrent530AmCycleKey();
-      const [staleRows] = await pool.query(
-        `SELECT COUNT(*) AS count FROM leetcode_stats WHERE baseline_cycle < ?`,
-        [currentCycle]
-      );
-      if (Number(staleRows[0]?.count) > 0) {
-        console.log(`[Startup] Detected ${staleRows[0].count} stale baseline cycles. Running catch-up rollover for cycle ${currentCycle}...`);
-        await baselineService.executeFullRolloverSequence(false);
-      } else {
-        await baselineService.recalculateRollingStats();
-      }
-    } catch (startupSyncErr: any) {
-      console.warn('[Startup Warning] Baseline sync check warning:', startupSyncErr.message);
-    }
+    // Run recovery in each enabled college, even if the scheduled wake-up was late.
+    const { recoverDaily } = require('./jobs/cronSync');
+    await tenant.each(recoverDaily);
 
     const server = app.listen(PORT, '0.0.0.0', () => {
       console.log(`[Server] CodeTrack analytics backend running on Port ${PORT}`);
@@ -77,10 +71,14 @@ async function startServer() {
       }
     });
 
-    process.on('SIGTERM', () => {
+    process.once('SIGTERM', () => {
       console.log('[Server] SIGTERM received. Shutting down server gracefully.');
-      server.close(() => {
-        console.log('[Server] Process terminated.');
+      for (const task of require('node-cron').getTasks().values()) task.stop();
+      setTimeout(() => process.exit(1), 25000).unref();
+      server.close(async () => {
+        await pool.end();
+        console.log('[Server] HTTP and database connections closed.');
+        process.exit(0);
       });
     });
 

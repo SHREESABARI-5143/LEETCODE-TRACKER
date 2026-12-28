@@ -19,12 +19,12 @@ function resolveDailyBaseline(currentTotal, row, date = new Date()) {
  * Executes 5:30 AM IST daily reset across the database.
  * IDEMPOTENT: WHERE baseline_cycle < ? prevents double-fire on server restart.
  */
-async function resetDailyBaselinesAt530Am() {
+async function resetDailyBaselinesAt530Am(db = pool) {
   const currentCycle = leetcodeService.getCurrent530AmCycleKey();
   console.log(`[BaselineService] Executing 5:30 AM IST daily reset for cycle: ${currentCycle}...`);
 
   try {
-    const [result] = await pool.query(
+    const [result] = await db.query(
       `UPDATE leetcode_stats 
        SET daily_start_total = total_solved,
            daily_solved = 0,
@@ -100,43 +100,27 @@ async function executeFullRolloverSequence(isDryRun = false) {
     };
   }
 
-  // 1. Capture daily snapshots for closing day
-  const rankingSnapshotService = require('./rankingSnapshotService');
-  const snapshotRes = await rankingSnapshotService.captureDailySnapshot(null, true);
-
-  // 2. Finalize daily_activity for closing cycle
+  // Never advance the baseline if saving the closing day fails.
+  const conn = await pool.getConnection();
+  let snapshotRes, resetRes;
   try {
-    const [closingStats] = await pool.query(`
-      SELECT student_id, total_solved, daily_start_total, baseline_cycle
-      FROM leetcode_stats
-      WHERE baseline_cycle < ?
+    await conn.beginTransaction();
+    await conn.query('SELECT student_id FROM leetcode_stats WHERE baseline_cycle < ? ORDER BY student_id FOR UPDATE', [currentCycle]);
+    snapshotRes = await require('./rankingSnapshotService').captureDailySnapshot(null, true, conn);
+    await conn.query(`
+      INSERT INTO daily_activity (student_id, activity_date, solved_count, submissions_count)
+      SELECT student_id, baseline_cycle::date, greatest(0,total_solved-daily_start_total), 0
+      FROM leetcode_stats WHERE baseline_cycle < ?
+      ON CONFLICT (student_id, activity_date) DO UPDATE SET solved_count=EXCLUDED.solved_count
     `, [currentCycle]);
-
-    if (closingStats.length > 0) {
-      for (let i = 0; i < closingStats.length; i += 100) {
-        const chunk = closingStats.slice(i, i + 100);
-        const placeholders = [];
-        const params = [];
-        for (const cs of chunk) {
-          const cycleDate = cs.baseline_cycle || currentCycle;
-          const solvedToday = Math.max(0, Number(cs.total_solved) - Number(cs.daily_start_total));
-          placeholders.push('(?, CAST(? AS DATE), ?, ?)');
-          params.push(cs.student_id, cycleDate, solvedToday, solvedToday);
-        }
-        await pool.query(`
-          INSERT INTO daily_activity (student_id, activity_date, solved_count, submissions_count)
-          VALUES ${placeholders.join(', ')}
-          ON CONFLICT (student_id, activity_date) DO UPDATE SET
-            solved_count = EXCLUDED.solved_count
-        `, params);
-      }
-    }
-  } catch (actErr) {
-    console.error('[BaselineService] Error finalizing daily_activity:', actErr);
+    resetRes = await resetDailyBaselinesAt530Am(conn);
+    await conn.commit();
+  } catch (err) {
+    await conn.rollback();
+    throw err;
+  } finally {
+    conn.release();
   }
-
-  // 3. Reset daily baselines for new cycle
-  const resetRes = await resetDailyBaselinesAt530Am();
 
   // 4. Recalculate rolling stats (weekly & monthly)
   await recalculateRollingStats();
